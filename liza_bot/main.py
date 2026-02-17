@@ -234,7 +234,6 @@ async def on_guild_channel_pins_update(channel, _):
 # 🔧 Cog Loader
 async def load_cogs(bot: commands.Bot):
     cogs_to_load = [
-        "cogs.birthday",
         "cogs.liza_ai",
         "cogs.message",
         "cogs.funfact",
