@@ -88,7 +88,10 @@ def save_hash(hval, src, tgt):
 def extract_media_links(msg):
     patterns = [
         r"https?://drive\.google\.com/[^\s]+",
-        r"https?://photos\.app\.goo\.gl/[^\s]+"
+        r"https?://photos\.app\.goo\.gl/[^\s]+",
+        r"https?://(?:www\.)?youtube\.com/watch\?[^\s]+",
+        r"https?://(?:www\.)?youtube\.com/shorts/[^\s]+",
+        r"https?://youtu\.be/[^\s]+"
     ]
     return [link for p in patterns for link in re.findall(p, msg.content)]
 
