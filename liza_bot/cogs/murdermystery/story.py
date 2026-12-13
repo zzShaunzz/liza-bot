@@ -5,6 +5,7 @@ The AI is never told who the murderer is, so it cannot give the answer away.
 import logging
 import os
 import random
+import re
 
 from cogs.openrouter import AIError, chat
 
@@ -74,12 +75,17 @@ class Story:
             "a late-night sleepover at grandma's huge house", "a beach house during a storm",
         ])
         text = await self._ask(
-            f"Write a 3-sentence intro. Setting: {setting}. All ten cousins gather there, "
+            f"Write a 2-sentence intro, under 40 words in total. Setting: {setting}. All ten cousins gather there, "
             "and end on a hint that something is about to go wrong."
         )
+        if text:                                    # never longer than 2 short sentences
+            parts = re.split(r"(?<=[.!?])\s+", " ".join(text.split()))
+            text = " ".join(parts[:2])
+            if len(text) > 280:
+                text = None
         text = text or (
-            f"The cousins have all gathered at {setting}. Snacks are out, the music is loud and nobody "
-            "plans on sleeping. Then the lights flicker, and someone in this room smiles a little too long."
+            f"The cousins have all gathered at {setting}, and the snacks are out. "
+            "Then the lights flicker, and someone in the room smiles a little too long."
         )
         return text[:1500]
 
@@ -168,52 +174,111 @@ class Story:
                 add(pool.pop(), random.choice(AGREE), p=lines[-1][0])
             return lines
 
-        # After a murder: accusation, answer, someone weighs in, repeat. Uses the real clue when it knows it.
         clue = (facts or {}).get("clue")
         total = (facts or {}).get("total", 0)
         people = (facts or {}).get("people", {})
 
+        # With enough people left, tell one short story (about 6 lines) instead of repeating the same exchange.
+        if clue and total and len(pool) >= 6:
+            return Story._storyline(lines, pool, speakers, suspects, clue, total, people)
+
+        # Small groups: simple exchanges. The clue is only argued about once.
         def has(name):
             return bool(clue) and people.get(name, {}).get("has_clue", False)
 
+        use_clue = bool(clue and total)
         while pool:
             accuser = pool.pop()
             target = (suspects or {}).get(accuser)
             if target not in speakers or target == accuser:
                 target = random.choice([n for n in speakers if n != accuser])
-            if has(target):
-                opener = random.choice(ACCUSE_CLUE)
-            elif total >= 2 and people.get(target, {}).get("hits") == total:
-                opener = random.choice(ACCUSE_ALL)
+            if use_clue and has(target):
+                use_clue = False
+                holders = [n for n in speakers if has(n) and n not in (accuser, target)]
+                other = random.choice(holders) if holders else None
+                add(accuser, random.choice(ACCUSE_CLUE), t=target, c=clue)
+                add(target, random.choice(DEFEND_SHARED if other else DEFEND_COMMON), a=accuser, c=clue, o=other)
+                side = random.choice(SIDE_CLUE)
             else:
-                opener = random.choice(ACCUSE_NEXT if lines else ACCUSE_FIRST)
-            add(accuser, opener, t=target, c=clue)
-
-            holders = [n for n in speakers if has(n) and n not in (accuser, target)]
-            other = random.choice(holders) if holders else None
-            if has(target):
-                reply = random.choice(DEFEND_SHARED if other else DEFEND_COMMON)
-            elif clue and total:
-                reply = random.choice(DEFEND_MISS)
-            else:
-                reply = random.choice(DEFEND)
-            add(target, reply, a=accuser, c=clue, o=other)       # the accused answers the accuser
+                add(accuser, random.choice(ACCUSE_NEXT if lines else ACCUSE_FIRST), t=target)
+                add(target, random.choice(DEFEND), a=accuser)
+                side = random.choice(SIDE)
             if target in pool:
                 pool.remove(target)
+            if pool:                                            # a third person answers the accused
+                add(pool.pop(), side, p=target, c=clue)
+        return lines
 
-            if not pool:
-                continue
-            if clue and total and not has(target):
-                # They don't have it, so the accuser asks who does and a third person answers.
-                add(accuser, random.choice(ASK_WHO), t=target, c=clue)
-                if other:
-                    add(pool.pop(), random.choice(ANSWER_HOLDER), a=accuser, o=other)
-                else:
-                    add(pool.pop(), random.choice(ANSWER_NONE), a=accuser)
-            elif has(target):
-                add(pool.pop(), random.choice(SIDE_CLUE), p=target, c=clue)
+    @staticmethod
+    def _storyline(lines, pool, speakers, suspects, clue, total, people):
+        """One short, connected argument. Each line answers the one before it, and each clue is only argued once."""
+        def add(name, text, **names):
+            lines.append((name, text.format(**names)))
+
+        def has(name):
+            return people.get(name, {}).get("has_clue", False)
+
+        def hits(name):
+            return people.get(name, {}).get("hits", 0)
+
+        def best_fit(exclude):
+            ranked = [n for n in speakers if n not in exclude]
+            top = max(hits(n) for n in ranked)
+            return random.choice([n for n in ranked if hits(n) == top])
+
+        def weigh_all_clues(asker, speaker, avoid):
+            """speaker names whoever fits the most clues, and that person answers."""
+            best = best_fit(avoid)
+            h = hits(best)
+            add(speaker, random.choice(BESTFIT), p=asker, best=best, hits=h, total=total)
+            add(best, random.choice(BEST_ALL if h == total else BEST_SOME), p=speaker, hits=h, total=total)
+            return best
+
+        if random.random() < 0.5:
+            # Storyline 1: the newest clue, then a reminder that one clue is fake, then all the clues together.
+            holders = [n for n in pool if has(n)]
+            target = random.choice(holders) if holders else None
+            if target:
+                pool.remove(target)
+            a, b, c = pool.pop(), pool.pop(), pool.pop()
+            if target:
+                others = [n for n in speakers if has(n) and n not in (a, target)]
+                other = random.choice(others) if others else None
+                add(a, random.choice(ACCUSE_CLUE), t=target, c=clue)
+                add(target, random.choice(DEFEND_SHARED if other else DEFEND_COMMON), a=a, c=clue, o=other)
+                add(b, random.choice(CAUTION_HOLDER), p=target, c=clue)
             else:
-                add(pool.pop(), random.choice(SIDE), p=target)
+                add(a, random.choice(LEAD_NOBODY), c=clue)
+                add(b, random.choice(CAUTION_NOBODY), p=a)
+            if total >= 2:
+                best = weigh_all_clues(b, c, (c, a))
+                add(random.choice([n for n in speakers if n != best]), random.choice(CLOSER), p=best)
+            else:
+                add(c, random.choice(WAIT_ONE), p=b)
+                add(random.choice([n for n in speakers if n != c]), random.choice(AGREE_WAIT), p=c)
+        else:
+            # Storyline 2: an alibi that holds up or falls apart.
+            a = pool.pop()
+            target = (suspects or {}).get(a)
+            if target in pool:
+                pool.remove(target)
+            else:
+                target = pool.pop()
+            w, b = pool.pop(), pool.pop()
+            add(a, random.choice(ALIBI_ASK), t=target)
+            add(target, random.choice(ALIBI_ANSWER), a=a, w=w)
+            if random.random() < 0.6:                       # the alibi holds
+                add(w, random.choice(ALIBI_HOLDS), a=a, t=target)
+                add(a, random.choice(ALIBI_ACCEPT), w=w, t=target)
+                if total >= 2:
+                    weigh_all_clues(a, b, (b, a))
+                else:
+                    add(b, random.choice(WAIT_ONE), p=a)
+            else:                                           # it doesn't
+                add(w, random.choice(ALIBI_SHAKY), a=a, t=target)
+                add(a, random.choice(ALIBI_PUSH), w=w, t=target)
+                add(target, random.choice(ALIBI_EXPLAIN), a=a)
+                add(b, random.choice(ALIBI_BELIEVE), p=target)
         return lines
 
 
@@ -288,14 +353,10 @@ ACCUSE_NEXT = [
 
 # Used when the newest clue is known. {c} is what the clue says, e.g. "blue hoodie".
 ACCUSE_CLUE = [
-    'The newest clue says "{c}", and {t} has exactly that.',
+    'The newest clue says "{c}", and {t} has that.',
     '"{c}" is on the clue. {t}, isn\'t that yours?',
-    "{t}, that clue says \"{c}\". Funny, that's your stuff.",
-    'Look at the clue: "{c}". {t} has it. Just saying.',
-]
-ACCUSE_ALL = [
-    "{t} matches every clue we have so far. Every single one.",
-    "Put the clues next to {t}'s stuff. They all line up.",
+    'Look at the clue: "{c}". {t} has it.',
+    "{t}, that clue says \"{c}\". That's your stuff.",
 ]
 DEFEND_COMMON = [
     '"{c}" is pretty common, {a}. That\'s not proof.',
@@ -303,28 +364,81 @@ DEFEND_COMMON = [
 ]
 DEFEND_SHARED = [
     'So does {o}, {a}. "{c}" doesn\'t prove anything.',
-    '{o} has "{c}" too, {a}. Why am I the only one you\'re looking at?',
-]
-DEFEND_MISS = [
-    'Check again, {a}. I don\'t have "{c}" at all.',
-    '"{c}"? Not mine, {a}. Look at my stuff.',
-    'That clue doesn\'t fit me, {a}. I don\'t have "{c}".',
-]
-ASK_WHO = [
-    'Okay, {t}. Then who does have "{c}"?',
-    'Fine, {t}. So who has "{c}" instead?',
-]
-ANSWER_HOLDER = [
-    "I think {o} does, {a}. Check their stuff.",
-    "{o} has it, {a}. Look at their things.",
-]
-ANSWER_NONE = [
-    "Nobody I can see, {a}. Maybe that clue is the planted one.",
-    "No one, {a}. Either that clue is wrong or someone is hiding something.",
+    '{o} has "{c}" too, {a}. Why only me?',
 ]
 SIDE_CLUE = [
-    '{p} still has "{c}", though. That\'s hard to ignore.',
-    'I\'d feel better if {p} didn\'t have "{c}", honestly.',
+    "{p} still has that item, though. That's hard to ignore.",
+    "I'd feel better if {p} didn't have that, honestly.",
+]
+
+# Storyline pieces. {p} is whoever spoke just before.
+LEAD_NOBODY = [
+    'Nobody here has "{c}". Either that clue is fake or someone is hiding something.',
+]
+CAUTION_HOLDER = [
+    "{p} has a point. One clue is planted, so let's not lock onto this one yet.",
+    "Careful, {p}. One of these clues is fake, and it could be that one.",
+]
+CAUTION_NOBODY = [
+    "Remember, {p}, one clue is planted. Maybe that's the fake one.",
+    "{p}, there's a planted clue in there somewhere. That might be it.",
+]
+WAIT_ONE = [
+    "One clue isn't much, {p}. Let's wait for the next one before blaming anyone.",
+    "It's early, {p}. One clue could point anywhere.",
+]
+AGREE_WAIT = [
+    "Agreed, {p}. Nobody gets blamed yet. Stay together.",
+    "Fair, {p}. Let's stay in pairs and watch for the next clue.",
+]
+BESTFIT = [
+    "Then let's use every clue, {p}. {best} fits {hits} of the {total}.",
+    "Okay, {p}, all the clues together: {best} fits {hits} of {total}.",
+]
+BEST_ALL = [
+    "I fit every clue, {p}. That still doesn't make me the murderer.",
+]
+BEST_SOME = [
+    "Fitting {hits} of {total} isn't proof, {p}. Lots of us do.",
+    "{hits} of {total}, {p}? That's thin. Keep looking.",
+]
+CLOSER = [
+    "{p} could be right, but we only get one shot. Let's vote carefully.",
+    "Let's think about what {p} said before we vote.",
+]
+ALIBI_ASK = [
+    "{t}, where were you when the lights went out?",
+    "Okay {t}, what exactly were you doing just now?",
+    "{t}, be honest. Who were you with?",
+]
+ALIBI_ANSWER = [
+    "With {w}, {a}. We were by the window the whole time.",
+    "I was with {w}, {a}. Ask them.",
+    "{w} was right next to me the entire time, {a}.",
+]
+ALIBI_HOLDS = [
+    "It's true, {a}. {t} never left my side.",
+    "That's right, {a}. {t} was with me the whole time.",
+]
+ALIBI_ACCEPT = [
+    "Okay, {w}, I believe you. So it isn't {t}. Who is it, then?",
+    "Fine, {w}. That clears {t}. So who does it leave?",
+]
+ALIBI_SHAKY = [
+    "Mostly, {a}. {t} did disappear for a minute.",
+    "Sort of, {a}. {t} stepped away for a bit.",
+]
+ALIBI_PUSH = [
+    "A minute is plenty, {w}. {t}, explain that.",
+    "Stepped away, {w}? {t}, where did you go?",
+]
+ALIBI_EXPLAIN = [
+    "I went to grab a flashlight, {a}. I came right back, I swear.",
+    "I needed the bathroom, {a}. That's all. Honest.",
+]
+ALIBI_BELIEVE = [
+    "That's believable, {p}. But I'm keeping an eye on you.",
+    "{p}, that sounds true to me. Let's see what the clues say.",
 ]
 
 # {a} is the person who just accused them.

@@ -9,6 +9,7 @@ from .cast import FEATURES, NAMES
 
 # ---- Settings you can change ----------------------------------------------
 VOTE_SECONDS = 40      # how long players have to vote each round
+DISCUSS_SECONDS = 20   # members can chat for this long before each vote (they can skip it)
 LINE_DELAY = 4.0       # general pause; each dialogue line waits up to half of this (higher = slower)
 FINAL_ALIVE = 2        # murderer wins when only this many characters are left
 INTRO_DELAY = 4.0      # seconds to read each intro message; longer messages wait a little extra
@@ -67,6 +68,7 @@ class Game:
         self.clues = []                      # revealed clue sentences
         self.revealed = {}                   # feature -> option index
         self.players = {}                    # user_id -> {"correct", "votes", "first"}
+        self.participants = set()            # members who joined or talked: a vote waits for them
 
     # ---- helpers ----
     def belongings(self, name, words=False):
@@ -107,6 +109,10 @@ class Game:
             self.clues.append(clue)
             return clue
         return None
+
+    def expected(self):
+        """Everyone a vote or discussion must wait for before it can end early."""
+        return set(self.players) | self.participants | set(getattr(self.io, "joined", ()))
 
     def facts(self):
         """What the cousins could actually point at: the newest clue and who matches it."""
@@ -191,8 +197,13 @@ class Game:
         """Play to the end. Returns True if players caught the murderer."""
         setting = await self.story.intro()
         # The intro arrives in short pieces, with a pause after each so it can be read.
-        await self.io.say(f"# 🔪 Murder Mystery\n{setting}")
-        await self.pause(INTRO_DELAY + 1)
+        header = "# 🔪 Murder Mystery"
+        reveal = getattr(self.io, "reveal", None)
+        if reveal:                                   # shown a sentence at a time, so it reads at a natural pace
+            await reveal(header, setting, self.pause)
+        else:
+            await self.io.say(f"{header}\n{setting}")
+        await self.pause(INTRO_DELAY - 1)
         await self.io.say(
             "### 📖 How to play\n"
             "🔪 One cousin is secretly the murderer\n"
@@ -201,6 +212,9 @@ class Game:
             "🗳️ More than half the votes sends someone out\n"
             "⭐ Every correct vote earns you a point"
         )
+        join = getattr(self.io, "open_join", None)
+        if join:                                     # a button so the vote knows who is playing
+            await join()
         await self.pause(INTRO_DELAY + 2)
         await self.io.say("### 🧾 The suspects\n" + self.roster())
         await self.pause(INTRO_DELAY + 2)
@@ -241,7 +255,11 @@ class Game:
                 + "\n".join(f"• {c}" for c in self.clues)
             )
 
-            votes = await self.io.vote(list(self.alive), VOTE_SECONDS, set(self.players))
+            discuss = getattr(self.io, "discuss", None)
+            if discuss:                              # chat opens briefly so members can talk it over
+                self.participants |= set(await discuss(DISCUSS_SECONDS, self.expected()))
+
+            votes = await self.io.vote(list(self.alive), VOTE_SECONDS, self.expected())
             for user, pick in votes.items():
                 record = self.players.setdefault(user, {"correct": 0, "votes": 0, "first": None})
                 record["votes"] += 1

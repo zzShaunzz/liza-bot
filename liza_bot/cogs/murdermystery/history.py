@@ -10,7 +10,7 @@ log = logging.getLogger("murdermystery")
 
 RESULT_MARKS = ("Case closed!", "## 🩸 The murderer wins", "📊 Game stats")
 STORY_STARTS = ("━", "# 🔪 Murder Mystery", "**How to play:**", "## Round ", "## 🕯️ Round", "**Who's left**",
-                "### 📖", "### 💬", "### 🗯️", "### 🌑", "### 🧾", "### 🗳️", "🗳️", "🔍 Studying how everyone talks", "⚠️ Something went wrong, so this game")
+                "### 📖", "### 💬", "### 🗯️", "### 🌑", "### 🧾", "### 🗳️", "🗳️", "🔒", "🗣️", "🙋", "🔍 Studying how everyone talks", "⚠️ Something went wrong, so this game")
 SPOKEN = re.compile(r"^[​\s]*(?:<a?:\w+:\d+> |:\w+: )?\*\*(?:%s)\*\*(?::|\n>| is thrown out)" % "|".join(NAMES))
 
 

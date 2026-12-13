@@ -1,5 +1,6 @@
 """Murder mystery game. Loaded by main.py as cogs.murdermystery."""
 import asyncio
+import re
 import logging
 import os
 import time
@@ -11,6 +12,7 @@ from discord.ext import commands
 from .cast import EMOJI
 from .game import LINE_DELAY, Game
 from .history import LogView, clear_old_games, delete_all, outcome
+from .lock import NOTICE, ChatLock, recover
 from .scores import Scores
 from .story import Story
 from .styles import Styles
@@ -21,6 +23,8 @@ CHANNEL_ID = 1581479814643195934
 CLEANUP_DELAY = 20         # seconds to read the ending before the story is deleted
 MIN_VOTE_SECONDS = 15      # an early finish never closes a vote sooner than this
 EARLY_GRACE = 8            # after everyone is ready, wait this long so a late voter can still join in
+MIN_DISCUSS_SECONDS = 8    # a skipped discussion never ends sooner than this
+DISCUSS_GRACE = 3          # after everyone has pressed skip, wait this long in case someone new starts talking
 # True: only the person who started a game, or a moderator (Manage Messages), can /stopmm.
 RESTRICT_STOP = True
 
@@ -116,12 +120,104 @@ class VoteView(discord.ui.View):
             self.done.set()
 
 
+class DiscussView(discord.ui.View):
+    """The short discussion before each vote. It can be skipped, but never over someone who is still talking."""
+
+    def __init__(self, expected=()):
+        super().__init__(timeout=None)
+        self.expected = set(expected)   # starters, joined players, earlier voters, and anyone who talks this round
+        self.pressed = set()
+        self.open = True
+        self.done = asyncio.Event()
+        self.started = time.monotonic()
+        self.message = None
+        self.base_text = ""
+        self.announced = False
+        self.edits = set()
+        skip = discord.ui.Button(label="Skip discussion", emoji="⏩", style=discord.ButtonStyle.secondary)
+
+        async def pressed(interaction):
+            if not self.open:
+                await interaction.response.send_message("The discussion is over.", ephemeral=True)
+                return
+            self.expected.add(interaction.user.id)
+            self.pressed.add(interaction.user.id)
+            waiting = len(self.expected - self.pressed)
+            text = (f"Waiting for {waiting} more player(s) to skip." if waiting
+                    else "Everyone is ready. Skipping shortly.")
+            await interaction.response.send_message(text, ephemeral=True)
+            self.check_ready()
+
+        skip.callback = pressed
+        self.add_item(skip)
+
+    def everyone_ready(self):
+        return bool(self.pressed) and self.expected <= self.pressed
+
+    def note_speaker(self, user_id):
+        """Someone started talking, so they must agree to skip too."""
+        self.expected.add(user_id)
+        if self.announced and not self.everyone_ready():
+            self.announce(self.base_text, closing=False)
+
+    def announce(self, text, closing=True):
+        self.announced = closing
+        if self.message is not None:
+            task = asyncio.get_running_loop().create_task(self.edit(text))
+            self.edits.add(task)
+            task.add_done_callback(self.edits.discard)
+
+    async def edit(self, text):
+        try:
+            if self.open:
+                await self.message.edit(content=text)
+        except discord.HTTPException:
+            pass
+
+    def check_ready(self):
+        if not self.everyone_ready():
+            return
+        wait = max(MIN_DISCUSS_SECONDS - (time.monotonic() - self.started), DISCUSS_GRACE)
+        asyncio.get_running_loop().call_later(wait, self.finish)
+        self.announce(f"⏩ Everyone who is talking wants to skip. Moving on in {int(wait)} seconds...")
+
+    def finish(self):
+        if self.everyone_ready():
+            self.done.set()
+
+
+class JoinView(discord.ui.View):
+    """Players press this so votes and discussions wait for them."""
+
+    def __init__(self, joined):
+        super().__init__(timeout=None)
+        self.joined = joined
+        button = discord.ui.Button(label="I'm playing", emoji="🙋", style=discord.ButtonStyle.success)
+
+        async def pressed(interaction):
+            first = interaction.user.id not in self.joined
+            self.joined.add(interaction.user.id)
+            await interaction.response.send_message(
+                "You're in! Votes won't end early until you've voted." if first else "You're already in.",
+                ephemeral=True,
+            )
+
+        button.callback = pressed
+        self.add_item(button)
+
+
 class ChannelIO:
     """How the game talks to the Discord channel."""
 
     def __init__(self, channel, starter=None):
         self.channel = channel
         self.starter = starter      # counts as a player, so the vote can't end before they have voted
+        self.lock = ChatLock(channel)
+        self.joined = set()         # players who pressed "I'm playing"
+        self.spoke = set()          # members who talked during a discussion
+        self.discussing = False
+        self.discuss_view = None
+        self.join_view = None
         self.story_messages = []    # deleted when the game ends
         self.transcript = []        # everything said, for /mmgamelogs
         self.verdict = ""
@@ -145,6 +241,23 @@ class ChannelIO:
         if not keep:
             self.story_messages.append(message)
 
+    async def reveal(self, header, text, pause):
+        """Post a message one sentence at a time by editing it, so it can be read at a natural pace."""
+        allowed = discord.AllowedMentions(everyone=False, roles=False, users=True)
+        sentences = re.split(r"(?<=[.!?])\s+", " ".join(text.split()))
+        shown = [sentences[0]]
+        message = await self.channel.send(f"{header}\n{shown[0]}"[:2000], allowed_mentions=allowed)
+        self.story_messages.append(message)
+        for sentence in sentences[1:]:
+            await pause(min(4.5, max(1.5, 0.04 * len(shown[-1]))))     # time to read the last sentence
+            shown.append(sentence)
+            try:
+                await message.edit(content=f"{header}\n{' '.join(shown)}"[:2000])
+            except discord.HTTPException:
+                await self.say(" ".join(sentences[len(shown) - 1:]))   # editing failed: post the rest instead
+                break
+        self.transcript.append(f"{header}\n{' '.join(sentences)}"[:2000])
+
     async def final(self, text):
         self.verdict = self.verdict or text
         await self.say(text, keep=True)
@@ -160,8 +273,53 @@ class ChannelIO:
             self.story_messages.append(message)
             self.transcript.append(text.lstrip("\u200b\n"))
 
+    async def open_join(self):
+        """Post the join button. Anyone who presses it is counted when deciding if a vote can end early."""
+        self.join_view = JoinView(self.joined)
+        message = await self.channel.send(
+            "🙋 **Playing?** Press the button so votes and discussions wait for you. "
+            "You can join any time before the first vote.", view=self.join_view)
+        self.story_messages.append(message)
+
+    def note_speaker(self, user_id):
+        if self.discussing:
+            self.spoke.add(user_id)
+            if self.discuss_view is not None:
+                self.discuss_view.note_speaker(user_id)
+
+    async def discuss(self, seconds, expected=()):
+        """Open the chat for a short member discussion, then close it again. Returns everyone who has talked so far."""
+        expected = set(expected) | self.joined | ({self.starter} if self.starter else set())
+        view = DiscussView(expected)
+        closes = int(discord.utils.utcnow().timestamp()) + seconds
+        text = (f"🗣️ **Discussion time!** Chat is open until <t:{closes}:R>. Talk it over before the vote. "
+                "Skipping needs everyone who has joined or spoken to press ⏩.")
+        await self.lock.release()                       # members can type now
+        message = await self.channel.send(text, view=view)
+        view.message, view.base_text = message, text
+        self.story_messages.append(message)
+        self.discuss_view, self.discussing = view, True
+        try:
+            await asyncio.wait_for(view.done.wait(), timeout=seconds)
+        except asyncio.TimeoutError:
+            pass
+        finally:
+            self.discussing, self.discuss_view = False, None
+            view.open = False
+            view.stop()
+            await self.lock.engage()                    # and closed again
+            try:
+                await message.edit(content="🗣️ Discussion over. Time to vote!", view=None)
+            except discord.HTTPException:
+                pass
+        return set(self.spoke)
+
+    def close(self):
+        if self.join_view is not None:
+            self.join_view.stop()
+
     async def vote(self, alive, seconds, expected=()):
-        expected = set(expected) | ({self.starter} if self.starter else set())
+        expected = set(expected) | self.joined | ({self.starter} if self.starter else set())
         view = VoteView(alive, {n: self.tag(n) for n in alive}, self.emojis, expected)
         closes = int(discord.utils.utcnow().timestamp()) + seconds
         text = f"🗳️ **Vote now!** Voting closes <t:{closes}:R>, or sooner once everyone has voted and pressed ⏩."
@@ -189,6 +347,7 @@ class MurderMystery(commands.Cog):
         self.story = Story()
         self.styles = Styles(os.path.join(os.getenv("DATA_DIR", "."), "murdermystery_styles.json"))
         self.task = None        # the running game, if any
+        self.io = None          # the running game's channel helper
         self.starter = None
         self.startup = None
         self.cleanups = set()
@@ -213,6 +372,11 @@ class MurderMystery(commands.Cog):
             return
         try:
             if not self.running():
+                await self.reopen_if_stuck(channel)
+        except Exception:
+            log.exception("Could not check the chat lock")
+        try:
+            if not self.running():
                 removed = await clear_old_games(channel, self.bot.user, self.scores)
                 log.info("Removed %d old game messages", removed)
         except Exception:
@@ -221,6 +385,23 @@ class MurderMystery(commands.Cog):
             await self.learn(channel.guild)
         except Exception:
             log.exception("Could not learn chat styles")
+
+    async def reopen_if_stuck(self, channel):
+        """If the bot died during a game, the channel may still be locked. Open it again."""
+        if await recover(channel):
+            log.info("Chat lock from an interrupted game was removed")
+            return
+        async for message in channel.history(limit=200):
+            if message.author.id == self.bot.user.id and message.content.startswith(NOTICE):
+                await recover(channel, force=True)
+                log.info("Chat lock from an interrupted game was cleared")
+                return
+
+    @commands.Cog.listener()
+    async def on_message(self, message):
+        """Anyone who talks during a discussion counts as a player, so votes wait for them."""
+        if self.io and message.channel.id == CHANNEL_ID and not message.author.bot:
+            self.io.note_speaker(message.author.id)
 
     async def learn(self, guild, relearn=False):
         if os.getenv("MM_CHAT_STYLE", "on").lower() != "off":
@@ -244,7 +425,13 @@ class MurderMystery(commands.Cog):
 
     async def play(self, channel, opening=None):
         io = ChannelIO(channel, self.starter)
+        self.io = io
         try:
+            if await io.lock.engage():
+                await io.say(f"{NOTICE} You can talk during the short discussion before each vote.")
+            else:
+                await io.say("⚠️ I couldn't lock this channel (I need **Manage Permissions** here), "
+                             "so please keep chat quiet while the game runs.")
             game = Game(io, self.story, styles=self.chat_styles(channel.guild))
             await game.run()
             self.scores.add_game(channel.guild.id, game.results())
@@ -260,6 +447,12 @@ class MurderMystery(commands.Cog):
             except discord.HTTPException:
                 pass
         finally:
+            self.io = None
+            io.close()
+            try:
+                await io.lock.finish()          # chat opens again, whatever way the game ended
+            except Exception:
+                log.exception("Could not reopen chat")
             self.in_background(self.tidy(io, opening))
 
     async def tidy(self, io, opening):
@@ -337,6 +530,24 @@ class MurderMystery(commands.Cog):
             return
         view = LogView(self.scores, interaction.guild_id, games)
         await interaction.response.send_message("🗂️ Past games:", view=view, ephemeral=True)
+
+    @commands.command(name="mmunlock")
+    @commands.has_permissions(manage_channels=True)
+    async def mmunlock(self, ctx):
+        """Open the game channel's chat again if a game left it locked."""
+        if self.running():
+            await ctx.send("A game is running right now. Use `/stopmm` to end it first.")
+            return
+        channel = self.bot.get_channel(CHANNEL_ID)
+        if channel is None:
+            await ctx.send("I can't find the game channel.")
+            return
+        try:
+            await recover(channel, force=True)
+        except discord.HTTPException as e:
+            await ctx.send(f"❌ I couldn't change the channel's permissions: `{e}`")
+            return
+        await ctx.send("🔓 Chat in the game channel is open again. If a role that normally talks there still can't, check that role's permissions for the channel.")
 
     @commands.command(name="mmrelearn")
     @commands.has_permissions(manage_messages=True)
