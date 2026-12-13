@@ -2,6 +2,7 @@
 import asyncio
 import logging
 import os
+import time
 
 import discord
 from discord import app_commands
@@ -11,10 +12,12 @@ from .cast import EMOJI
 from .game import LINE_DELAY, Game
 from .scores import Scores
 from .story import Story
+from .styles import Styles
 
 log = logging.getLogger("murdermystery")
 
 CHANNEL_ID = 1581479814643195934
+MIN_VOTE_SECONDS = 10      # an early finish never closes a vote sooner than this
 # True: only the person who started a game, or a moderator (Manage Messages), can /stopmm.
 RESTRICT_STOP = True
 
@@ -24,6 +27,9 @@ class VoteView(discord.ui.View):
         super().__init__(timeout=None)
         self.votes = {}
         self.open = True
+        self.ready = set()
+        self.done = asyncio.Event()
+        self.started = time.monotonic()
         select = discord.ui.Select(
             placeholder="Who is the murderer?",
             options=[discord.SelectOption(label=n, value=n, emoji=emojis.get(n)) for n in alive],
@@ -41,6 +47,33 @@ class VoteView(discord.ui.View):
 
         select.callback = chosen
         self.add_item(select)
+
+        skip = discord.ui.Button(label="End vote early", emoji="⏩", style=discord.ButtonStyle.secondary)
+
+        async def pressed(interaction):
+            user = interaction.user.id
+            if not self.open or user not in self.votes:
+                await interaction.response.send_message("Pick a suspect first.", ephemeral=True)
+                return
+            self.ready.add(user)
+            waiting = len(set(self.votes) - self.ready)
+            text = (f"Waiting for {waiting} other voter(s) to press ⏩." if waiting
+                    else "Everyone who voted is ready. Closing shortly.")
+            await interaction.response.send_message(text, ephemeral=True)
+            self.check_ready()
+
+        skip.callback = pressed
+        self.add_item(skip)
+
+    def check_ready(self):
+        """Close once every voter is ready, but never before others had a chance to vote."""
+        if self.votes and set(self.votes) <= self.ready:
+            wait = MIN_VOTE_SECONDS - (time.monotonic() - self.started)
+            asyncio.get_running_loop().call_later(max(wait, 0), self.finish)
+
+    def finish(self):
+        if self.votes and set(self.votes) <= self.ready:
+            self.done.set()
 
 
 class ChannelIO:
@@ -66,18 +99,29 @@ class ChannelIO:
         await self.channel.send(text[:2000], allowed_mentions=allowed)
 
     async def dialogue(self, lines):
-        for i in range(0, len(lines), 2):
+        """Grow one message line by line, with exactly one blank line between speakers."""
+        message, text = None, ""
+        quiet = discord.AllowedMentions.none()
+        for name, line in lines:
             async with self.channel.typing():
-                await asyncio.sleep(LINE_DELAY)
-            text = "\n\n".join(f"{self.tag(n)}: {line}" for n, line in lines[i:i + 2])
-            await self.channel.send(text[:2000], allowed_mentions=discord.AllowedMentions.none())
+                await asyncio.sleep(LINE_DELAY / 2)
+            entry = f"{self.tag(name)}: {line}"
+            if message and len(text) + len(entry) + 2 <= 2000:
+                text += "\n\n" + entry
+                await message.edit(content=text, allowed_mentions=quiet)
+            else:
+                # Discord trims leading blank lines, so an invisible character keeps the gap
+                text = ("\u200b\n" if message else "") + entry
+                message = await self.channel.send(text[:2000], allowed_mentions=quiet)
 
     async def vote(self, alive, seconds):
         view = VoteView(alive, {n: self.tag(n) for n in alive}, self.emojis)
         closes = int(discord.utils.utcnow().timestamp()) + seconds
-        message = await self.channel.send(f"🗳️ **Vote now!** Voting closes <t:{closes}:R>.", view=view)
+        message = await self.channel.send(f"🗳️ **Vote now!** Voting closes <t:{closes}:R>, or sooner if every voter presses ⏩.", view=view)
         try:
-            await asyncio.sleep(seconds)
+            await asyncio.wait_for(view.done.wait(), timeout=seconds)
+        except asyncio.TimeoutError:
+            pass
         finally:
             view.open = False
             view.stop()
@@ -93,6 +137,7 @@ class MurderMystery(commands.Cog):
         self.bot = bot
         self.scores = Scores(os.path.join(os.getenv("DATA_DIR", "."), "murdermystery_leaderboard.db"))
         self.story = Story()
+        self.styles = Styles(os.path.join(os.getenv("DATA_DIR", "."), "murdermystery_styles.json"))
         self.task = None        # the running game, if any
         self.starter = None
 
@@ -101,12 +146,24 @@ class MurderMystery(commands.Cog):
             self.task.cancel()
         self.scores.db.close()
 
+    async def chat_styles(self, channel):
+        if os.getenv("MM_CHAT_STYLE", "on").lower() == "off":
+            return {}
+        if self.styles.stale():
+            try:
+                await channel.send("🔍 Studying how everyone talks... (up to a minute, about once a week)")
+                await asyncio.wait_for(self.styles.refresh(channel.guild, self.story), timeout=60)
+            except Exception:
+                log.exception("Could not learn chat styles; using the default personalities")
+        return self.styles.notes
+
     def running(self):
         return self.task is not None and not self.task.done()
 
     async def play(self, channel):
-        game = Game(ChannelIO(channel), self.story)
+        io = ChannelIO(channel)
         try:
+            game = Game(io, self.story, styles=await self.chat_styles(channel))
             await game.run()
             self.scores.add_game(channel.guild.id, game.results())
             await game.io.say(game.stats() + "\n\nSee all-time rankings with `/mmleaderboard`.")

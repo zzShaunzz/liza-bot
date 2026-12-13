@@ -8,7 +8,7 @@ from .cast import FEATURES, NAMES
 
 # ---- Settings you can change ----------------------------------------------
 VOTE_SECONDS = 40      # how long players have to vote each round
-LINE_DELAY = 6.0       # seconds to read each pair of dialogue lines (higher = slower)
+LINE_DELAY = 6.0       # general pause; each dialogue line gets half of this (higher = slower)
 FINAL_ALIVE = 2        # murderer wins when only this many characters are left
 # ----------------------------------------------------------------------------
 
@@ -29,8 +29,9 @@ class Game:
       vote(alive, seconds) -> {user_id: name}
     """
 
-    def __init__(self, io, story, rng=None, pause=asyncio.sleep):
+    def __init__(self, io, story, rng=None, pause=asyncio.sleep, styles=None):
         self.io, self.story, self.pause = io, story, pause
+        self.styles = styles or {}
         self.rng = rng or random.Random()
         self.alive = list(NAMES)
         self.dead = {}                       # name -> how they left
@@ -42,6 +43,8 @@ class Game:
             for name, combo in zip(NAMES, self.rng.sample(combos, len(NAMES)))
         }
         self.clue_order = self.rng.sample(keys, len(keys))
+        self.planted = self.rng.choice(keys)  # this clue lies, until forensics catches it
+        self.exposed = False
         self.clues = []                      # revealed clue sentences
         self.revealed = {}                   # feature -> option index
         self.players = {}                    # user_id -> {"correct", "votes", "first"}
@@ -55,17 +58,33 @@ class Game:
         return ", ".join(out) if words else " ".join(out)
 
     def matching(self, name):
-        return all(self.profile[name][k] == v for k, v in self.revealed.items())
+        """Could this character be the murderer? One clue may be wrong until exposed."""
+        misses = sum(self.profile[name][k] != v for k, v in self.revealed.items())
+        return misses <= (0 if self.exposed else 1)
 
     def next_clue(self):
         for key in self.clue_order:
             if key not in self.revealed:
                 choice = self.profile[self.murderer][key]
+                if key == self.planted:
+                    choice = 1 - choice
                 self.revealed[key] = choice
                 icon, label = FEATURES[key]["options"][choice]
                 clue = f"{icon} " + FEATURES[key]["clue"].format(label)
                 self.clues.append(clue)
                 return clue
+        if not self.exposed:
+            self.exposed = True
+            fake = self.revealed[self.planted]
+            real = self.profile[self.murderer][self.planted]
+            self.revealed[self.planted] = real
+            where = self.clue_order.index(self.planted)
+            self.clues[where] = f"~~{self.clues[where]}~~ (planted)"
+            options = FEATURES[self.planted]["options"]
+            clue = (f"🕵️ Forensics: the **{options[fake][1]}** clue was planted! "
+                    f"The murderer really has {options[real][0]} **{options[real][1]}**.")
+            self.clues.append(clue)
+            return clue
         return None
 
     def roster(self):
@@ -74,7 +93,7 @@ class Game:
             for feature in FEATURES.values()
         )
         rows = "\n".join(f"{self.belongings(n)}  {self.io.tag(n)}" for n in NAMES if n in self.alive)
-        text = f"-# Key, in column order:\n-# " + key.replace("\n", "  |  ") + f"\n{rows}"
+        text = "-# Key, in column order:\n-# " + key.replace("\n", "  |  ") + f"\n{rows}"
         if self.dead:
             gone = "\n".join(f"💀 ~~{n}~~ ({how})" for n, how in self.dead.items())
             text += f"\n\n**Out**\n{gone}"
@@ -85,7 +104,10 @@ class Game:
         out = ", ".join(f"{n} ({how})" for n, how in self.dead.items()) or "nobody"
         clues = " ".join(self.clues) or "none yet"
         return (f"Setting: {setting}\nStill here:\n{people}\nGone: {out}\n"
-                f"Clues so far: {clues.replace('**', '')}\n{extra}")
+                f"Clues so far (one may be planted): {clues.replace('**', '')}\n{extra}"
+                + ("\nHow each one talks (copy the style, stay all-ages):\n"
+                   + "\n".join(f"- {n}: {s}" for n, s in self.styles.items() if n in self.alive)
+                   if self.styles else ""))
 
     async def talk(self, setting, accusing, extra=""):
         suspects = None
@@ -105,8 +127,9 @@ class Game:
         await self.io.say(f"# 🔪 Murder Mystery\n{setting}")
         await self.io.say(
             "**How to play:** one cousin is secretly the murderer. Each murder leaves a clue. "
-            "Match it against everyone's belongings, then vote. More than half the votes sends "
-            "someone out. Every correct vote earns you a point.\n\n**The suspects**\n" + self.roster()
+            "Match it against everyone's belongings, then vote. **Careful: one of the first four clues "
+            "is planted and false.** More than half the votes sends someone out. Every correct vote "
+            "earns you a point.\n\n**The suspects**\n" + self.roster()
         )
         extra = ""
         for number in itertools.count(1):
