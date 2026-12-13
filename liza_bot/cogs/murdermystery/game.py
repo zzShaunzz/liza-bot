@@ -8,7 +8,7 @@ from .cast import FEATURES, NAMES
 
 # ---- Settings you can change ----------------------------------------------
 VOTE_SECONDS = 40      # how long players have to vote each round
-LINE_DELAY = 3.0       # pause between chunks of dialogue
+LINE_DELAY = 6.0       # seconds to read each pair of dialogue lines (higher = slower)
 FINAL_ALIVE = 2        # murderer wins when only this many characters are left
 # ----------------------------------------------------------------------------
 
@@ -51,8 +51,8 @@ class Game:
         out = []
         for key, choice in self.profile[name].items():
             icon, label = FEATURES[key]["options"][choice]
-            out.append(label if words else f"{icon} {label}")
-        return ", ".join(out) if words else " · ".join(out)
+            out.append(label if words else icon)
+        return ", ".join(out) if words else " ".join(out)
 
     def matching(self, name):
         return all(self.profile[name][k] == v for k, v in self.revealed.items())
@@ -62,20 +62,23 @@ class Game:
             if key not in self.revealed:
                 choice = self.profile[self.murderer][key]
                 self.revealed[key] = choice
-                label = FEATURES[key]["options"][choice][1]
-                clue = FEATURES[key]["clue"].format(label)
+                icon, label = FEATURES[key]["options"][choice]
+                clue = f"{icon} " + FEATURES[key]["clue"].format(label)
                 self.clues.append(clue)
                 return clue
         return None
 
     def roster(self):
-        rows = []
-        for name in NAMES:
-            if name in self.dead:
-                rows.append(f"💀 ~~{self.io.tag(name)}~~ ({self.dead[name]})")
-            else:
-                rows.append(f"🟢 {self.io.tag(name)}: {self.belongings(name)}")
-        return "\n".join(rows)
+        key = "\n".join(
+            " or ".join(f"{icon} {label}" for icon, label in feature["options"])
+            for feature in FEATURES.values()
+        )
+        rows = "\n".join(f"{self.belongings(n)}  {self.io.tag(n)}" for n in NAMES if n in self.alive)
+        text = f"-# Key, in column order:\n-# " + key.replace("\n", "  |  ") + f"\n{rows}"
+        if self.dead:
+            gone = "\n".join(f"💀 ~~{n}~~ ({how})" for n, how in self.dead.items())
+            text += f"\n\n**Out**\n{gone}"
+        return text
 
     def context(self, setting, extra=""):
         people = "\n".join(f"- {n} has: {self.belongings(n, words=True)}" for n in self.alive)
@@ -93,6 +96,7 @@ class Game:
                 suspects[speaker] = self.rng.choice(pool or [n for n in self.alive if n != speaker])
         lines = await self.story.discussion(list(self.alive), self.context(setting, extra), suspects)
         await self.io.dialogue(lines)
+        await self.pause(LINE_DELAY)
 
     # ---- main loop ----
     async def run(self):
@@ -106,7 +110,7 @@ class Game:
         )
         extra = ""
         for number in itertools.count(1):
-            await self.pause(LINE_DELAY * 2)
+            await self.pause(LINE_DELAY)
             await self.io.say(f"## Round {number}")
             await self.talk(setting, accusing=bool(self.dead), extra=extra)
 

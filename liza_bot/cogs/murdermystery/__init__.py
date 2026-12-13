@@ -69,7 +69,7 @@ class ChannelIO:
         for i in range(0, len(lines), 2):
             async with self.channel.typing():
                 await asyncio.sleep(LINE_DELAY)
-            text = "\n".join(f"{self.tag(n)}: {line}" for n, line in lines[i:i + 2])
+            text = "\n\n".join(f"{self.tag(n)}: {line}" for n, line in lines[i:i + 2])
             await self.channel.send(text[:2000], allowed_mentions=discord.AllowedMentions.none())
 
     async def vote(self, alive, seconds):
