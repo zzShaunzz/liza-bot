@@ -2,6 +2,7 @@
 import asyncio
 import itertools
 import random
+import re
 from collections import Counter
 
 from .cast import FEATURES, NAMES
@@ -11,6 +12,19 @@ VOTE_SECONDS = 40      # how long players have to vote each round
 LINE_DELAY = 6.0       # general pause; each dialogue line gets half of this (higher = slower)
 FINAL_ALIVE = 2        # murderer wins when only this many characters are left
 # ----------------------------------------------------------------------------
+
+# Words that start with a vowel letter but a consonant sound ("a unicorn", "a one-eyed cat").
+_CONSONANT_SOUND = r"(?!uni|use|usu|uti|one|once|eu|ur[ae])"
+
+
+def fix_articles(text):
+    """Turn 'a umbrella' into 'an umbrella' (leaves 'a unicorn' alone)."""
+    return re.sub(rf"\b([Aa]) (?=\**{_CONSONANT_SOUND}[aeiouAEIOU])", r"\1n ", text)
+
+
+def plain(text):
+    """Strip Discord markdown so it reads cleanly inside an AI prompt."""
+    return text.replace("**", "").replace("~~", "")
 
 
 def majority(votes):
@@ -72,7 +86,7 @@ class Game:
                     choice = 1 - choice
                 self.revealed[key] = choice
                 icon, label = FEATURES[key]["options"][choice]
-                clue = f"{icon} " + FEATURES[key]["clue"].format(label)
+                clue = f"{icon} " + fix_articles(FEATURES[key]["clue"].format(label))
                 self.clues.append(clue)
                 return clue
         if not self.exposed:
@@ -105,22 +119,40 @@ class Game:
         people = "\n".join(f"- {n} has: {self.belongings(n, words=True)}" for n in self.alive)
         out = ", ".join(f"{n} ({how})" for n, how in self.dead.items()) or "nobody"
         clues = " ".join(self.clues) or "none yet"
-        return (f"Setting: {setting}\nStill here:\n{people}\nGone: {out}\n"
-                f"Clues so far (one may be planted): {clues.replace('**', '')}\n{extra}"
+        return (f"Setting: {setting}\nStill here (the only people who may speak):\n{people}\n"
+                f"Gone (never speak, but may be mentioned): {out}\n"
+                f"Clues so far (one may be planted): {plain(clues)}\n{extra}"
                 + ("\nHow each one talks (copy the style, stay all-ages):\n"
                    + "\n".join(f"- {n}: {s}" for n, s in self.styles.items() if n in self.alive)
                    if self.styles else ""))
 
-    async def talk(self, setting, accusing, extra=""):
+    def aftermath(self, who, what, clue=None):
+        """Instructions that make the next conversation react to something that just happened."""
+        parts = [
+            f"JUST HAPPENED: {what}",
+            f"The first two lines MUST react to {who} by name, in character "
+            "(shock, grief, denial, nervous jokes, blame).",
+        ]
+        if clue:
+            parts.append(f"After that, talk about the new clue: {plain(clue)}")
+        parts += [
+            "Every line must directly answer or push back on the line right before it. "
+            "No one changes the subject.",
+            f"{who} is gone and must not speak. Nobody knows who the murderer is, "
+            "so people only suspect, never state it as fact.",
+        ]
+        return "\n".join(parts)
+
+    async def talk(self, setting, accusing, extra="", follow_on=True):
         suspects = None
         if accusing:
             suspects = {}
             for speaker in self.alive:
                 pool = [n for n in self.alive if n != speaker and self.matching(n)]
                 suspects[speaker] = self.rng.choice(pool or [n for n in self.alive if n != speaker])
-        if self.last_talk:
+        if follow_on and self.last_talk:
             said = "\n".join(f"{n}: {line}" for n, line in self.last_talk[-5:])
-            extra = f"{extra}\nWhat was just said:\n{said}"
+            extra = f"{extra}\nWhat was said before this:\n{said}"
         await self.io.say("### 🗯️ Who did it?" if accusing else "### 💬 Cousin chatter")
         lines = await self.story.discussion(list(self.alive), self.context(setting, extra), suspects)
         self.last_talk = lines
@@ -159,7 +191,12 @@ class Game:
                 break
 
             await self.pause(LINE_DELAY)
-            await self.talk(setting, accusing=True)
+            # Fresh conversation about the murder itself, not a continuation of the pre-murder banter.
+            self.last_talk = []
+            await self.talk(
+                setting, accusing=True, follow_on=False,
+                extra=self.aftermath(victim, f"{victim} was just murdered.", clue),
+            )
             await self.io.say(
                 "### 🧾 Who's left\n" + self.roster() + "\n### 🔎 Clues so far\n"
                 + "\n".join(f"• {c}" for c in self.clues)
@@ -185,12 +222,16 @@ class Game:
             if chosen:
                 self.alive.remove(chosen)
                 self.dead[chosen] = f"wrongly voted out, round {number}"
-                extra = f"{chosen} was just voted out and turned out to be innocent."
+                extra = self.aftermath(
+                    chosen, f"{chosen} was just voted out, and turned out to be innocent."
+                )
                 await self.io.say(f"### 🗳️ Votes\n{tally}\n\n{self.io.tag(chosen)} is thrown out... **and was innocent.** 😬")
                 if len(self.alive) <= FINAL_ALIVE:
                     break
             else:
-                extra = "The last vote had no majority."
+                extra = ("JUST HAPPENED: the last vote had no majority, so nobody was sent out. "
+                         "The first two lines should react to the stalemate. Every line must "
+                         "directly answer the line before it.")
                 await self.io.say(f"### 🗳️ Votes\n{tally}\n\nNo majority. Everyone stays... for now.")
 
         await self.io.final(
