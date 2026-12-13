@@ -46,9 +46,10 @@ class MyBot(commands.Bot):
         await load_cogs(self)
         try:
             synced = await self.tree.sync()
-            logging.info(f"🌐 Synced {len(synced)} slash commands.")
-        except Exception as e:
-            logging.warning(f"⚠️ Failed to sync slash commands: {e}")
+            names = ", ".join(sorted(c.name for c in synced))
+            logging.info(f"🌐 Synced {len(synced)} slash commands: {names}")
+        except Exception:
+            logging.exception("⚠️ Failed to sync slash commands")
 
 bot = MyBot(
     command_prefix=["!", "/"],
@@ -278,6 +279,23 @@ async def on_guild_channel_pins_update(channel, _):
             except discord.Forbidden: pass
         elif msg.pinned:
             await forward_media(msg)
+
+@bot.command(name="syncslash")
+@commands.has_permissions(manage_guild=True)
+async def sync_slash(ctx):
+    """Re-send the slash commands to Discord and show which ones it accepted."""
+    try:
+        synced = await bot.tree.sync()
+    except Exception as e:
+        await ctx.send(f"❌ Sync failed: `{type(e).__name__}: {e}`")
+        logging.exception("!syncslash failed")
+        return
+    names = sorted(c.name for c in synced)
+    verdict = ("✅ `/mmgamelogs` is registered. If it still doesn't show, restart Discord (Ctrl+R) and wait a minute."
+               if "mmgamelogs" in names else
+               "⚠️ `/mmgamelogs` is NOT registered, so this build doesn't include it or its cog failed to load.")
+    cog = "✅ loaded" if "MurderMystery" in bot.cogs else "❌ not loaded"
+    await ctx.send(f"Murder mystery cog: {cog}\nSynced {len(names)} commands: {', '.join(names)}\n{verdict}")
 
 # 🔧 Cog Loader
 async def load_cogs(bot: commands.Bot):
