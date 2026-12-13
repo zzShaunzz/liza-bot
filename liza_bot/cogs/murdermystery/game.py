@@ -5,13 +5,13 @@ import random
 import re
 from collections import Counter
 
-from .cast import FEATURES, NAMES
+from .cast import FEATURES, FEATURES_PER_GAME, NAMES
 
 # ---- Settings you can change ----------------------------------------------
-VOTE_SECONDS = 40      # how long players have to vote each round
+VOTE_SECONDS = 30      # how long players have to vote each round
 DISCUSS_SECONDS = 30   # members can chat for this long before each vote (they can skip it)
 LINE_DELAY = 4.0       # general pause; each dialogue line waits up to half of this (higher = slower)
-FINAL_ALIVE = 2        # murderer wins when only this many characters are left
+FINAL_ALIVE = 4        # murderer wins when only this many characters are left
 INTRO_DELAY = 4.0      # seconds to read each intro message; longer messages wait a little extra
 DIVIDER = "━━━━━━━━━━━━━━━━━━━━━━"   # line drawn between rounds and before the verdict
 # ----------------------------------------------------------------------------
@@ -47,14 +47,16 @@ class Game:
       vote(alive, seconds, expected) -> {user_id: name}   (expected: people who must vote before it can end early)
     """
 
-    def __init__(self, io, story, rng=None, pause=asyncio.sleep, styles=None):
+    def __init__(self, io, story, rng=None, pause=asyncio.sleep, styles=None, avoid=()):
         self.io, self.story, self.pause = io, story, pause
         self.styles = styles or {}
         self.rng = rng or random.Random()
         self.alive = list(NAMES)
         self.dead = {}                       # name -> how they left
         self.murderer = self.rng.choice(NAMES)
-        keys = list(FEATURES)
+        # Different item categories from the game before.
+        keys = self.rng.sample([k for k in FEATURES if k not in avoid], FEATURES_PER_GAME)
+        self.features = keys
         combos = list(itertools.product((0, 1), repeat=len(keys)))
         self.profile = {
             name: dict(zip(keys, combo))
@@ -91,7 +93,7 @@ class Game:
                 self.revealed[key] = choice
                 icon, label = FEATURES[key]["options"][choice]
                 self.newest = (key, label)
-                clue = f"{icon} " + fix_articles(FEATURES[key]["clue"].format(label))
+                clue = f"{icon} " + fix_articles(self.rng.choice(FEATURES[key]["clues"]).format(label))
                 self.clues.append(clue)
                 return clue
         if not self.exposed:
@@ -127,7 +129,7 @@ class Game:
     def roster(self):
         key = "\n".join(
             " or ".join(f"{icon} {label}" for icon, label in feature["options"])
-            for feature in FEATURES.values()
+            for feature in (FEATURES[k] for k in self.features)
         )
         rows = "\n".join(f"{self.belongings(n)}  {self.io.tag(n)}" for n in NAMES if n in self.alive)
         text = "-# Key, in column order:\n-# " + key.replace("\n", "  |  ") + f"\n{rows}"
@@ -213,7 +215,8 @@ class Game:
             "🔎 Each murder leaves a clue. Match it to people's items\n"
             "⚠️ **One of the first four clues is planted and false**\n"
             "🗳️ More than half the votes sends someone out\n"
-            "⭐ Every correct vote earns you a point"
+            "⭐ Every correct vote earns you a point\n"
+            f"🩸 The murderer wins if only {FINAL_ALIVE} cousins are left"
         )
         join = getattr(self.io, "open_join", None)
         if join:                                     # a button so the vote knows who is playing

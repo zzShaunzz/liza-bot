@@ -353,6 +353,7 @@ class MurderMystery(commands.Cog):
         self.task = None        # the running game, if any
         self.io = None          # the running game's channel helper
         self.starter = None
+        self.last_features = []     # item categories of the previous game
         self.startup = None
         self.cleanups = set()
 
@@ -436,7 +437,8 @@ class MurderMystery(commands.Cog):
             if not await io.lock.engage():
                 await io.say("⚠️ I couldn't lock this channel (I need **Manage Permissions** here), "
                              "so please keep chat quiet while the game runs.")
-            game = Game(io, self.story, styles=self.chat_styles(channel.guild))
+            game = Game(io, self.story, styles=self.chat_styles(channel.guild), avoid=self.last_features)
+            self.last_features = game.features
             await game.run()
             self.scores.add_game(channel.guild.id, game.results())
             await io.final(game.stats() + "\n\nSee all-time rankings with `/mmleaderboard`, "
