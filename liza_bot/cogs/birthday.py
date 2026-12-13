@@ -8,6 +8,8 @@ from zoneinfo import ZoneInfo  # pytz gave the daily loop a wrong (-7:53) offset
 
 print("[BirthdayCog] birthday.py was imported.")
 
+ANNOUNCED_FILE = os.path.join(os.getenv("DATA_DIR", "."), "announced_birthdays.json")
+
 # Channel IDs
 GENERAL_CHANNEL_ID = 1196335052662001744
 BOT_CHANNEL_ID = 1399117366926770267
@@ -58,19 +60,21 @@ class BirthdayCog(commands.Cog):
 
                 channel = self.bot.get_channel(GENERAL_CHANNEL_ID)
                 if channel:
-                    await channel.send(f"{name}'s birthday is tomorrow... @🔔 general ping.")
+                    await channel.send(
+                        f"{name}'s birthday is tomorrow... 🎂", allowed_mentions=discord.AllowedMentions.none()
+                    )
                     print(f"[BirthdayCog] Birthday alert sent for: {name}")
                     announced.setdefault(date_key, []).append(name)
                     self.save_announced(announced)
 
     def load_announced(self):
-        if not os.path.exists("announced_birthdays.json"):
+        if not os.path.exists(ANNOUNCED_FILE):
             return {}
-        with open("announced_birthdays.json", "r") as f:
+        with open(ANNOUNCED_FILE, "r") as f:
             return json.load(f)
 
     def save_announced(self, data):
-        with open("announced_birthdays.json", "w") as f:
+        with open(ANNOUNCED_FILE, "w") as f:
             json.dump(data, f, indent=2)
 
     def get_closest_birthday(self):

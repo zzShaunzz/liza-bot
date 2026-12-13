@@ -61,7 +61,7 @@ tree = bot.tree
 SOURCE_CHANNEL_ID = 1196349674139963485
 TARGET_CHANNEL_ID = 1398892088984076368
 TROUBLESHOOT_CHANNEL_ID = 1399117366926770267
-STARBOARD_CHANNEL_ID = 123456789012345678
+STARBOARD_CHANNEL_ID = 1398892088984076368  # same channel that media is forwarded to
 TRIGGER_EMOJI = "⭐"
 HEART_EMOJIS = ["❤️","🧡","💛","💚","💙","💜","🖤","🤍","🤎","💖","💘","💕","💞","💓","💗","💟","❣️","💌"]
 
@@ -251,6 +251,8 @@ async def on_raw_reaction_add(payload):
     if emoji == TRIGGER_EMOJI and msg.id not in starred_messages:
         starboard = bot.get_channel(STARBOARD_CHANNEL_ID)
         if not starboard: return
+        if STARBOARD_CHANNEL_ID == TARGET_CHANNEL_ID and (msg.attachments or extract_media_links(msg)):
+            return
         embed = discord.Embed(description=msg.content or "(no text)", color=0xFEE75C)
         embed.set_author(name=msg.author.display_name, icon_url=msg.author.display_avatar.url)
         embed.set_footer(text=f"⭐ added by {payload.member.display_name if payload.member else 'someone'} in #{channel.name}")
@@ -280,6 +282,7 @@ async def on_guild_channel_pins_update(channel, _):
 # 🔧 Cog Loader
 async def load_cogs(bot: commands.Bot):
     cogs_to_load = [
+        "cogs.birthday",
         "cogs.liza_ai",
         "cogs.message",
         "cogs.funfact",
