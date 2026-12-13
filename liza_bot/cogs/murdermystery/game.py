@@ -9,8 +9,9 @@ from .cast import FEATURES, NAMES
 
 # ---- Settings you can change ----------------------------------------------
 VOTE_SECONDS = 40      # how long players have to vote each round
-LINE_DELAY = 6.0       # general pause; each dialogue line gets half of this (higher = slower)
+LINE_DELAY = 4.0       # general pause; each dialogue line waits up to half of this (higher = slower)
 FINAL_ALIVE = 2        # murderer wins when only this many characters are left
+DIVIDER = "━━━━━━━━━━━━━━━━━━━━━━"   # line drawn between rounds and before the verdict
 # ----------------------------------------------------------------------------
 
 # Words that start with a vowel letter but a consonant sound ("a unicorn", "a one-eyed cat").
@@ -143,7 +144,8 @@ class Game:
         ]
         return "\n".join(parts)
 
-    async def talk(self, setting, accusing, extra="", follow_on=True):
+    async def write_talk(self, setting, accusing, extra="", follow_on=True, event=None):
+        """Ask the story for a conversation. Nothing is posted yet."""
         suspects = None
         if accusing:
             suspects = {}
@@ -153,11 +155,20 @@ class Game:
         if follow_on and self.last_talk:
             said = "\n".join(f"{n}: {line}" for n, line in self.last_talk[-5:])
             extra = f"{extra}\nWhat was said before this:\n{said}"
+        return await self.story.discussion(
+            list(self.alive), self.context(setting, extra), suspects, event
+        )
+
+    async def show_talk(self, accusing, lines):
+        """Post a finished conversation under its heading."""
         await self.io.say("### 🗯️ Who did it?" if accusing else "### 💬 Cousin chatter")
-        lines = await self.story.discussion(list(self.alive), self.context(setting, extra), suspects)
         self.last_talk = lines
         await self.io.dialogue(lines)
         await self.pause(LINE_DELAY)
+
+    async def talk(self, setting, accusing, extra="", follow_on=True, event=None):
+        lines = await self.write_talk(setting, accusing, extra, follow_on, event)
+        await self.show_talk(accusing, lines)
 
     # ---- main loop ----
     async def run(self):
@@ -173,11 +184,11 @@ class Game:
             "⭐ Every correct vote earns you a point\n"
             "### 🧾 The suspects\n" + self.roster()
         )
-        extra = ""
+        extra, event = "", None
         for number in itertools.count(1):
             await self.pause(LINE_DELAY)
-            await self.io.say(f"## 🕯️ Round {number}")
-            await self.talk(setting, accusing=bool(self.dead), extra=extra)
+            await self.io.say(f"{DIVIDER}\n## 🕯️ Round {number}\n{DIVIDER}")
+            await self.talk(setting, accusing=bool(self.dead), extra=extra, event=event)
 
             victim = self.rng.choice([n for n in self.alive if n != self.murderer])
             story = await self.story.murder(victim, setting)
@@ -190,13 +201,21 @@ class Game:
             if len(self.alive) <= FINAL_ALIVE:
                 break
 
-            await self.pause(LINE_DELAY)
             # Fresh conversation about the murder itself, not a continuation of the pre-murder banter.
+            # It is written while the pause runs, so players wait less.
             self.last_talk = []
-            await self.talk(
-                setting, accusing=True, follow_on=False,
-                extra=self.aftermath(victim, f"{victim} was just murdered.", clue),
-            )
+            writing = asyncio.create_task(self.write_talk(
+                setting, True,
+                self.aftermath(victim, f"{victim} was just murdered.", clue),
+                follow_on=False, event=("murdered", victim),
+            ))
+            try:
+                await self.pause(LINE_DELAY)
+                lines = await writing
+            except BaseException:
+                writing.cancel()
+                raise
+            await self.show_talk(True, lines)
             await self.io.say(
                 "### 🧾 Who's left\n" + self.roster() + "\n### 🔎 Clues so far\n"
                 + "\n".join(f"• {c}" for c in self.clues)
@@ -215,7 +234,7 @@ class Game:
             if chosen == self.murderer:
                 winners = " ".join(f"<@{u}>" for u, p in votes.items() if p == chosen)
                 await self.io.final(
-                    f"### 🗳️ Votes\n{tally}\n## 🎉 Case closed!\n{self.io.tag(chosen)} **was the murderer!** "
+                    f"### 🗳️ Votes\n{tally}\n{DIVIDER}\n## 🎉 Case closed!\n{self.io.tag(chosen)} **was the murderer!** "
                     f"Great detective work, {winners}"
                 )
                 return True
@@ -225,17 +244,19 @@ class Game:
                 extra = self.aftermath(
                     chosen, f"{chosen} was just voted out, and turned out to be innocent."
                 )
+                event = ("voted_out", chosen)
                 await self.io.say(f"### 🗳️ Votes\n{tally}\n\n{self.io.tag(chosen)} is thrown out... **and was innocent.** 😬")
                 if len(self.alive) <= FINAL_ALIVE:
                     break
             else:
+                event = ("stalemate", None)
                 extra = ("JUST HAPPENED: the last vote had no majority, so nobody was sent out. "
                          "The first two lines should react to the stalemate. Every line must "
                          "directly answer the line before it.")
                 await self.io.say(f"### 🗳️ Votes\n{tally}\n\nNo majority. Everyone stays... for now.")
 
         await self.io.final(
-            f"## 🩸 The murderer wins\nOnly {len(self.alive)} remain. It was "
+            f"{DIVIDER}\n## 🩸 The murderer wins\nOnly {len(self.alive)} remain. It was "
             f"{self.io.tag(self.murderer)} all along!"
         )
         return False

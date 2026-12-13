@@ -113,8 +113,8 @@ class ChannelIO:
     async def dialogue(self, lines):
         """One message per speaker, each starting with a blank line. Nothing is edited."""
         for name, line in lines:
-            async with self.channel.typing():
-                await asyncio.sleep(LINE_DELAY / 2)
+            async with self.channel.typing():   # longer lines take a little longer, never more than half of LINE_DELAY
+                await asyncio.sleep(min(LINE_DELAY / 2, 0.8 + 0.03 * len(line)))
             # Discord trims leading blank lines, so an invisible character keeps the gap
             text = f"\u200b\n{self.tag(name)}\n> {line}"
             message = await self.channel.send(text[:2000], allowed_mentions=discord.AllowedMentions.none())

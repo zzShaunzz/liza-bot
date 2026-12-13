@@ -43,7 +43,7 @@ class Story:
         try:
             return await chat(
                 [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}],
-                timeout=15.0, deadline=25.0, max_tokens=1500,
+                timeout=10.0, deadline=16.0, max_tokens=1500,
             )
         except AIError as e:
             log.warning("OpenRouter request failed: %s", e)
@@ -98,10 +98,11 @@ class Story:
         ])
         return (text or f"{victim} {how}. The room goes very, very quiet.")[:900]
 
-    async def discussion(self, speakers, context, suspects_by_speaker=None):
+    async def discussion(self, speakers, context, suspects_by_speaker=None, event=None):
         """Return a back-and-forth conversation as [(name, line)].
 
         suspects_by_speaker is None before the first murder.
+        event is ("murdered" | "voted_out" | "stalemate", name) so the scripted backup can react to it.
         """
         count = max(len(speakers), 6)
         task = (
@@ -115,8 +116,10 @@ class Story:
         text = await self._ask(
             f"{context}\n\n{task}\nWrite ONE connected conversation of {count} lines between: "
             f"{', '.join(speakers)}. Everyone speaks at least once; some may speak twice. Every line after "
-            "the first must directly answer or react to an earlier line, often using that person's name. "
-            "Include questions that get answered. Max 18 words per line.\n"
+            "the first must directly answer or react to the line right before it. "
+            "Include questions that get answered. Max 18 words per line. "
+            "Reply to the line right before yours. Only use someone's name when they just spoke to you or about you, "
+            "or when you are clearly starting a new topic with them. Never talk to someone who has not spoken yet.\n"
             "Format exactly, one per line, nothing else:\nName: what they say"
         )
         lines = []
@@ -128,101 +131,140 @@ class Story:
                 lines.append((name, said[:220]))
         if len(lines) >= 4:
             return lines[:count + 2]
-        return self._scripted(speakers, suspects_by_speaker)
+        return self._scripted(speakers, suspects_by_speaker, event)
 
     @staticmethod
-    def _scripted(speakers, suspects):
-        """Backup conversation: each line answers the one before it."""
-        waiting = random.sample(speakers, len(speakers))
-        first = waiting.pop()
-        if suspects is None:
-            lines = [(first, CHATTER[first])]
-            while waiting:
-                name = waiting.pop()
-                lines.append((name, REPLY[name].format(lines[-1][0])))
+    def _scripted(speakers, suspects, event=None):
+        """Backup conversation, built from small exchanges.
+
+        Every line answers the one right before it, and a name is only used for the person
+        who just spoke (or the one being accused), so nobody replies to a line that was not aimed at them.
+        """
+        pool = random.sample(speakers, len(speakers))
+        lines = []
+
+        def add(name, text, **names):
+            lines.append((name, text.format(**names)))
+
+        # React to what just happened first.
+        if event and len(pool) >= 2:
+            kind, victim = event
+            a, b = pool.pop(), pool.pop()
+            for who, text in random.choice(REACTIONS.get(kind) or REACTIONS["stalemate"]):
+                add(a if who == "a" else b, text, a=a, b=b, v=victim)
+
+        if suspects is None:                    # before any murder: friendly banter
+            templates = random.sample(BANTER, len(BANTER))
+            while len(pool) >= 2:
+                fits = [t for t in templates if len({w for w, _ in t}) <= len(pool)]
+                template = max(fits[:3], key=lambda t: len({w for w, _ in t}))
+                templates.remove(template)
+                cast = dict(zip("abc", (pool.pop() for _ in range(len({w for w, _ in template})))))
+                for who, text in template:
+                    add(cast[who], text, **cast)
+            if pool:                            # one person left over: they just agree with the last speaker
+                add(pool.pop(), random.choice(AGREE), p=lines[-1][0])
             return lines
 
-        def accuse(name):
-            target = suspects.get(name) or random.choice([n for n in speakers if n != name])
-            return (name, ACCUSE[name].format(target)), target
-
-        line, target = accuse(first)
-        lines, accuser = [line], first
-        while waiting:
-            if target in waiting:               # the accused answers back
-                waiting.remove(target)
-                lines.append((target, DEFEND[target].format(accuser)))
-                if waiting:                     # someone weighs in
-                    name = waiting.pop()
-                    lines.append((name, SIDE[name].format(target)))
-            if waiting:                         # a new theory
-                accuser = waiting.pop()
-                line, target = accuse(accuser)
-                lines.append(line)
+        # After a murder: accusation, answer, someone weighs in, repeat.
+        while pool:
+            accuser = pool.pop()
+            target = (suspects or {}).get(accuser)
+            if target not in speakers or target == accuser:
+                target = random.choice([n for n in speakers if n != accuser])
+            opener = random.choice(ACCUSE_NEXT if lines else ACCUSE_FIRST)
+            add(accuser, opener, t=target)
+            add(target, random.choice(DEFEND), a=accuser)       # the accused answers the accuser
+            if target in pool:
+                pool.remove(target)
+            if pool:                                            # a third person answers the accused
+                add(pool.pop(), random.choice(SIDE), p=target)
         return lines
 
 
-CHATTER = {
-    "Shaun": "I call the spot by the window. Addison, I saved you one too.",
-    "Addison": "This is going to be such a good night, I can feel it!",
-    "Dylan": "Okay, I'm picking the game. No votes, it's already decided.",
-    "Jill": "Has anyone else noticed that the back door keeps creaking?",
-    "Kate": "I brought the snacks AND the personality. You're welcome.",
-    "Gabe": "I'll get the fire going. Somebody has to be useful.",
-    "Aiden": "What if we do teams? Fair ones, so nobody gets left out.",
-    "Vivian": "Phones on the charger before the storm gets worse, please.",
-    "Ella": "I made a tiny card house. Please breathe gently.",
-    "Nico": "I drank all the milk. I regret nothing.",
+# Each exchange is a list of (who, line). a, b and c are different people; {a}/{b}/{c} are their names.
+BANTER = [
+    [("a", "{b}, did you bring snacks, or just opinions?"),
+     ("b", "Both, {a}. The snacks are better."),
+     ("c", "I'll take the snacks and skip the opinions, {b}.")],
+    [("a", "{b}, do you know where the extra blankets went?"),
+     ("b", "Last I saw, {a}, they were by the couch."),
+     ("c", "Found them, {b}. They were under the pillows.")],
+    [("a", "{b}, I'm picking the game tonight. Don't argue."),
+     ("b", "I'll argue if it's charades, {a}."),
+     ("c", "Charades is great, {b}. You're just scared of losing.")],
+    [("a", "Okay {b}, who's staying up the latest?"),
+     ("b", "Me, {a}, obviously. I never sleep at these."),
+     ("c", "Bold, {b}. You fell asleep before the movie last time.")],
+    [("a", "{b}, is it just me, or is the weather getting worse?"),
+     ("b", "It's definitely louder, {a}. Stay near the lights."),
+     ("c", "I'll grab flashlights, {b}. Somebody has to be ready.")],
+    [("a", "{b}, pass me something salty. I'm starving."),
+     ("b", "Here, {a}. Share it, please.")],
+    [("a", "Be honest, {b}. Best gathering ever?"),
+     ("b", "Top three at least, {a}.")],
+    [("a", "{b}, can we call a truce on the teasing tonight?"),
+     ("b", "Truce, {a}. But only until dessert.")],
+]
+
+AGREE = [
+    "Honestly, {p}, I was thinking the same thing.",
+    "Same here, {p}. Let's make it a good night.",
+    "{p} is right. No arguments from me.",
+]
+
+# What people say right after something happens. {v} is the person who just left the game.
+REACTIONS = {
+    "murdered": [
+        [("a", "I can't believe {v} is gone. We were laughing a minute ago."),
+         ("b", "I know, {a}. Nobody go anywhere alone from now on.")],
+        [("a", "{v}?! This isn't funny anymore. Who would do that?"),
+         ("b", "I wish I knew, {a}. Let's go over the clue together.")],
+        [("a", "Poor {v}. They were right here a second ago."),
+         ("b", "Stay calm, {a}. The only way through is to figure out who did it.")],
+    ],
+    "voted_out": [
+        [("a", "We sent {v} home and they were innocent. That one's on us."),
+         ("b", "Don't say that, {a}. We only had the clues we had.")],
+        [("a", "Wow, {v} was innocent. Now I don't trust anyone's guess."),
+         ("b", "Fair, {a}. Let's be more careful this time.")],
+    ],
+    "stalemate": [
+        [("a", "Nobody got a majority. So we're all just standing here suspicious?"),
+         ("b", "Pretty much, {a}. Somebody had better pick a theory.")],
+    ],
 }
 
-ACCUSE = {
-    "Shaun": "I don't want to blame anyone, but {} has been acting off.",
-    "Addison": "Maybe there's a good explanation... right, {}?",
-    "Dylan": "It's {}. I'm calling it right now.",
-    "Jill": "Compare the clues with what {} is carrying. Just saying.",
-    "Kate": "{}, that innocent face is doing way too much work.",
-    "Gabe": "We stick to the clues. I want {} to explain themselves.",
-    "Aiden": "Let's be fair and hear {} out first.",
-    "Vivian": "Everyone calm down. {}, where were you just now?",
-    "Ella": "Um... {} was very quiet when the lights went out.",
-    "Nico": "My milk says it's {}. My milk is never wrong.",
-}
+# {t} is the person being accused.
+ACCUSE_FIRST = [
+    "{t}, the clues fit you a little too well. Care to explain?",
+    "I'm just saying, {t}, you were close to the lights when they went out.",
+    "Okay {t}, be honest. Where were you when it happened?",
+    "{t}, you've been awfully quiet. That's suspicious.",
+    "Let's start with {t}. Their stuff matches the clue.",
+]
+ACCUSE_NEXT = [
+    "Okay, new question. {t}, what exactly were you doing?",
+    "Hold on, what about {t}? Nobody has checked their stuff yet.",
+    "Different theory: {t} had the time and the chance.",
+    "{t} still hasn't explained anything. Doesn't that bother anyone?",
+    "Wait, {t} is being weirdly calm about all this. Anyone else notice?",
+]
 
-REPLY = {
-    "Shaun": "I'm with you, {}. Just tell me where you need me.",
-    "Addison": "Aw, {}, I love that. Can I help?",
-    "Dylan": "Nope, {}, we're doing it my way. Trust me.",
-    "Jill": "Wait, {}, what made you say that?",
-    "Kate": "{}, that was almost funny. Keep practicing.",
-    "Gabe": "Fine, {}, but somebody has to clean up after.",
-    "Aiden": "Ooh, {}, what if we made it a game?",
-    "Vivian": "Okay, {}, but let's not break anything tonight.",
-    "Ella": "Um, {}, can I be on your team?",
-    "Nico": "{}, I'll trade you one snack for that opinion.",
-}
+# {a} is the person who just accused them.
+DEFEND = [
+    "Me, {a}? That's a stretch. Look at the clues again.",
+    "Whoa, {a}, I was nowhere near it. Ask anyone.",
+    "That's not fair, {a}. You're just guessing.",
+    "{a}, if I did it, why would I stand here arguing about it?",
+    "Funny, {a}. You're the one pointing fingers the fastest.",
+]
 
-DEFEND = {
-    "Shaun": "Me, {}? I was checking on everyone, I swear.",
-    "Addison": "Oh no, {}, I'd never! Ask me anything.",
-    "Dylan": "Bold words, {}. Where's your proof?",
-    "Jill": "Interesting, {}. You picked me awfully fast.",
-    "Kate": "{}, if it were me, you'd never know.",
-    "Gabe": "I've got nothing to hide, {}. Check my stuff.",
-    "Aiden": "That's not fair, {}. Hear my side first.",
-    "Vivian": "Breathe, {}. Look at the clues again.",
-    "Ella": "But {}... I was hiding the whole time.",
-    "Nico": "{}, I was busy. The fridge can confirm.",
-}
-
-SIDE = {
-    "Shaun": "I want to believe {}, but stay close to me.",
-    "Addison": "{} sounds honest to me... I think?",
-    "Dylan": "Nah, {} is talking too much. Suspicious.",
-    "Jill": "{} didn't actually answer the question, though.",
-    "Kate": "{}, that alibi has more holes than my socks.",
-    "Gabe": "Let {} be until the clues line up.",
-    "Aiden": "Give {} a chance. We could be wrong.",
-    "Vivian": "Let's compare {}'s things with the clues, calmly.",
-    "Ella": "{}'s ears go red when nervous. Just saying.",
-    "Nico": "I trust {} exactly one cookie's worth.",
-}
+# {p} is the person who just answered the accusation.
+SIDE = [
+    "{p} sounds honest, but the clues still bother me.",
+    "Hold on, {p}, you didn't really answer that.",
+    "I'm with {p} for now. We need more proof.",
+    "{p}, if you're innocent, show us your stuff.",
+    "Let's not pile on {p} until the clues line up.",
+]
