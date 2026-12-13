@@ -67,6 +67,8 @@ async def collect(guild):
                     samples[name].append(message.content.strip().replace("\n", " "))
         except discord.HTTPException as e:
             log.warning("Could not read #%s: %s", channel.name, e)
+    for name, username in USERNAMES.items():
+        log.info("Chat style: %s (%s) has %d usable messages", name, username, len(samples[name]))
     return {name: lines for name, lines in samples.items() if len(lines) >= 5}
 
 

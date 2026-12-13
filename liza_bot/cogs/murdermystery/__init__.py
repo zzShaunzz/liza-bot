@@ -99,20 +99,13 @@ class ChannelIO:
         await self.channel.send(text[:2000], allowed_mentions=allowed)
 
     async def dialogue(self, lines):
-        """Grow one message line by line, with exactly one blank line between speakers."""
-        message, text = None, ""
-        quiet = discord.AllowedMentions.none()
+        """One message per speaker, each starting with a blank line. Nothing is edited."""
         for name, line in lines:
             async with self.channel.typing():
                 await asyncio.sleep(LINE_DELAY / 2)
-            entry = f"{self.tag(name)}: {line}"
-            if message and len(text) + len(entry) + 2 <= 2000:
-                text += "\n\n" + entry
-                await message.edit(content=text, allowed_mentions=quiet)
-            else:
-                # Discord trims leading blank lines, so an invisible character keeps the gap
-                text = ("\u200b\n" if message else "") + entry
-                message = await self.channel.send(text[:2000], allowed_mentions=quiet)
+            # Discord trims leading blank lines, so an invisible character keeps the gap
+            text = f"\u200b\n{self.tag(name)}: {line}"
+            await self.channel.send(text[:2000], allowed_mentions=discord.AllowedMentions.none())
 
     async def vote(self, alive, seconds):
         view = VoteView(alive, {n: self.tag(n) for n in alive}, self.emojis)
