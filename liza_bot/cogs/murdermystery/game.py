@@ -275,8 +275,9 @@ class Game:
 
             if chosen == self.murderer:
                 winners = " ".join(f"<@{u}>" for u, p in votes.items() if p == chosen)
+                await self.io.say(f"### 🗳️ Votes\n{tally}")    # part of the story: deleted afterwards
                 await self.io.final(
-                    f"### 🗳️ Votes\n{tally}\n{DIVIDER}\n## 🎉 Case closed!\n{self.io.tag(chosen)} **was the murderer!** "
+                    f"{DIVIDER}\n## 🎉 Case closed!\n{self.io.tag(chosen)} **was the murderer!** "
                     f"Great detective work, {winners}"
                 )
                 return True
