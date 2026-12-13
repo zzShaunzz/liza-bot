@@ -11,7 +11,7 @@ from .cast import FEATURES, NAMES
 VOTE_SECONDS = 40      # how long players have to vote each round
 LINE_DELAY = 4.0       # general pause; each dialogue line waits up to half of this (higher = slower)
 FINAL_ALIVE = 2        # murderer wins when only this many characters are left
-INTRO_DELAY = 7.0      # seconds to read each intro message; longer messages wait a little extra
+INTRO_DELAY = 4.0      # seconds to read each intro message; longer messages wait a little extra
 DIVIDER = "━━━━━━━━━━━━━━━━━━━━━━"   # line drawn between rounds and before the verdict
 # ----------------------------------------------------------------------------
 
@@ -43,7 +43,7 @@ class Game:
     io must provide:
       say(text), final(text) (kept after the game), dialogue([(name, line)]),
       tag(name) -> "emoji **name**",
-      vote(alive, seconds) -> {user_id: name}
+      vote(alive, seconds, expected) -> {user_id: name}   (expected: people who must vote before it can end early)
     """
 
     def __init__(self, io, story, rng=None, pause=asyncio.sleep, styles=None):
@@ -192,7 +192,7 @@ class Game:
         setting = await self.story.intro()
         # The intro arrives in short pieces, with a pause after each so it can be read.
         await self.io.say(f"# 🔪 Murder Mystery\n{setting}")
-        await self.pause(INTRO_DELAY + 3)
+        await self.pause(INTRO_DELAY + 1)
         await self.io.say(
             "### 📖 How to play\n"
             "🔪 One cousin is secretly the murderer\n"
@@ -201,9 +201,9 @@ class Game:
             "🗳️ More than half the votes sends someone out\n"
             "⭐ Every correct vote earns you a point"
         )
-        await self.pause(INTRO_DELAY + 5)
+        await self.pause(INTRO_DELAY + 2)
         await self.io.say("### 🧾 The suspects\n" + self.roster())
-        await self.pause(INTRO_DELAY + 5)
+        await self.pause(INTRO_DELAY + 2)
         extra, event = "", None
         for number in itertools.count(1):
             await self.pause(LINE_DELAY)
@@ -241,7 +241,7 @@ class Game:
                 + "\n".join(f"• {c}" for c in self.clues)
             )
 
-            votes = await self.io.vote(list(self.alive), VOTE_SECONDS)
+            votes = await self.io.vote(list(self.alive), VOTE_SECONDS, set(self.players))
             for user, pick in votes.items():
                 record = self.players.setdefault(user, {"correct": 0, "votes": 0, "first": None})
                 record["votes"] += 1

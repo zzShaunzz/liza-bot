@@ -19,19 +19,25 @@ log = logging.getLogger("murdermystery")
 
 CHANNEL_ID = 1581479814643195934
 CLEANUP_DELAY = 20         # seconds to read the ending before the story is deleted
-MIN_VOTE_SECONDS = 10      # an early finish never closes a vote sooner than this
+MIN_VOTE_SECONDS = 15      # an early finish never closes a vote sooner than this
+EARLY_GRACE = 8            # after everyone is ready, wait this long so a late voter can still join in
 # True: only the person who started a game, or a moderator (Manage Messages), can /stopmm.
 RESTRICT_STOP = True
 
 
 class VoteView(discord.ui.View):
-    def __init__(self, alive, tags, emojis):
+    def __init__(self, alive, tags, emojis, expected=()):
         super().__init__(timeout=None)
         self.votes = {}
         self.open = True
         self.ready = set()
+        self.expected = set(expected)   # players who took part earlier: the vote can't end until they have voted
         self.done = asyncio.Event()
         self.started = time.monotonic()
+        self.message = None             # set by ChannelIO.vote, so the countdown can be shown
+        self.base_text = ""
+        self.announced = False
+        self.edits = set()
         select = discord.ui.Select(
             placeholder="Who is the murderer?",
             options=[discord.SelectOption(label=n, value=n, emoji=emojis.get(n)) for n in alive],
@@ -46,6 +52,8 @@ class VoteView(discord.ui.View):
             await interaction.response.send_message(
                 f"Your vote: {tags[pick]}. You can change it until time runs out.", ephemeral=True
             )
+            if self.announced and not self.everyone_ready():
+                self.announce(self.base_text, closing=False)    # a late voter joined, so the countdown is off
 
         select.callback = chosen
         self.add_item(select)
@@ -59,30 +67,61 @@ class VoteView(discord.ui.View):
                 return
             self.ready.add(user)
             waiting = len(set(self.votes) - self.ready)
-            text = (f"Waiting for {waiting} other voter(s) to press ⏩." if waiting
-                    else "Everyone who voted is ready. Closing shortly.")
+            missing = len(self.expected - set(self.votes))
+            if waiting or missing:
+                parts = []
+                if waiting:
+                    parts.append(f"{waiting} voter(s) to press ⏩")
+                if missing:
+                    parts.append(f"{missing} player(s) who haven't voted yet")
+                text = "Waiting for " + " and ".join(parts) + "."
+            else:
+                text = "Everyone is ready. Closing shortly."
             await interaction.response.send_message(text, ephemeral=True)
             self.check_ready()
 
         skip.callback = pressed
         self.add_item(skip)
 
+    def everyone_ready(self):
+        """Every voter pressed ⏩, and so did every player who voted in earlier rounds."""
+        return bool(self.votes) and set(self.votes) <= self.ready and self.expected <= set(self.votes)
+
+    def announce(self, text, closing=True):
+        """Show the countdown (or put the normal text back) on the vote message."""
+        self.announced = closing
+        if self.message is not None:
+            task = asyncio.get_running_loop().create_task(self.edit(text))
+            self.edits.add(task)
+            task.add_done_callback(self.edits.discard)
+
+    async def edit(self, text):
+        try:
+            if self.open:
+                await self.message.edit(content=text)
+        except discord.HTTPException:
+            pass
+
     def check_ready(self):
-        """Close once every voter is ready, but never before others had a chance to vote."""
-        if self.votes and set(self.votes) <= self.ready:
-            wait = MIN_VOTE_SECONDS - (time.monotonic() - self.started)
-            asyncio.get_running_loop().call_later(max(wait, 0), self.finish)
+        """Close early only when everyone is ready, after a grace period for anyone still deciding."""
+        if not self.everyone_ready():
+            return
+        wait = max(MIN_VOTE_SECONDS - (time.monotonic() - self.started), EARLY_GRACE)
+        asyncio.get_running_loop().call_later(wait, self.finish)
+        self.announce(f"⏩ Everyone who voted is ready. Closing in {int(wait)} seconds. "
+                      "Haven't voted yet? Pick a suspect now!")
 
     def finish(self):
-        if self.votes and set(self.votes) <= self.ready:
+        if self.everyone_ready():       # a new voter since then cancels it
             self.done.set()
 
 
 class ChannelIO:
     """How the game talks to the Discord channel."""
 
-    def __init__(self, channel):
+    def __init__(self, channel, starter=None):
         self.channel = channel
+        self.starter = starter      # counts as a player, so the vote can't end before they have voted
         self.story_messages = []    # deleted when the game ends
         self.transcript = []        # everything said, for /mmgamelogs
         self.verdict = ""
@@ -121,10 +160,13 @@ class ChannelIO:
             self.story_messages.append(message)
             self.transcript.append(text.lstrip("\u200b\n"))
 
-    async def vote(self, alive, seconds):
-        view = VoteView(alive, {n: self.tag(n) for n in alive}, self.emojis)
+    async def vote(self, alive, seconds, expected=()):
+        expected = set(expected) | ({self.starter} if self.starter else set())
+        view = VoteView(alive, {n: self.tag(n) for n in alive}, self.emojis, expected)
         closes = int(discord.utils.utcnow().timestamp()) + seconds
-        message = await self.channel.send(f"🗳️ **Vote now!** Voting closes <t:{closes}:R>, or sooner if every voter presses ⏩.", view=view)
+        text = f"🗳️ **Vote now!** Voting closes <t:{closes}:R>, or sooner once everyone has voted and pressed ⏩."
+        message = await self.channel.send(text, view=view)
+        view.message, view.base_text = message, text
         self.story_messages.append(message)
         try:
             await asyncio.wait_for(view.done.wait(), timeout=seconds)
@@ -201,7 +243,7 @@ class MurderMystery(commands.Cog):
         return self.task is not None and not self.task.done()
 
     async def play(self, channel, opening=None):
-        io = ChannelIO(channel)
+        io = ChannelIO(channel, self.starter)
         try:
             game = Game(io, self.story, styles=self.chat_styles(channel.guild))
             await game.run()
