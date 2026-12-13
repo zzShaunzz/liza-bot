@@ -25,6 +25,7 @@ class AIError(Exception):
     def __init__(self, status=None, detail="no response"):
         super().__init__(f"{status or 'error'}: {detail}")
         self.status = status
+        self.tried = []          # what each attempt said, for !testliza
 
 
 def api_keys():
@@ -40,6 +41,7 @@ async def _attempts(messages, timeout, params):
     if not keys:
         raise AIError(detail="no API keys set")
     error = AIError()
+    tried = []
     async with httpx.AsyncClient(timeout=timeout) as http:
         for key in random.sample(keys, len(keys))[:3]:
             for model in models():
@@ -52,6 +54,7 @@ async def _attempts(messages, timeout, params):
                     if reply.status_code != 200:
                         error = AIError(reply.status_code, reply.text[:300])
                         log.warning("%s rejected the request: %s", model, error)
+                        tried.append(f"{model} -> {reply.status_code}: {reply.text[:150]}")
                         if reply.status_code in BAD_KEY:
                             break
                         continue
@@ -62,6 +65,8 @@ async def _attempts(messages, timeout, params):
                 except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as e:
                     error = AIError(detail=f"{type(e).__name__} from {model}")
                 log.warning("%s", error)
+                tried.append(str(error)[:150])
+    error.tried = list(dict.fromkeys(tried))
     raise error
 
 

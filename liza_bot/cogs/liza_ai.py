@@ -115,7 +115,8 @@ class LizaAI(commands.Cog):
             await chat([{"role": "user", "content": "Say 'Hello Liza!'"}], max_tokens=200)
             await ctx.send("✅ Liza's juice boxes are working!")
         except AIError as e:
-            await ctx.send(f"❌ Juice box test failed: {str(e)[:300]}", allowed_mentions=discord.AllowedMentions.none())
+            report = "\n".join(e.tried) or str(e)
+            await ctx.send(f"❌ Juice box test failed:\n{report[:1800]}", allowed_mentions=discord.AllowedMentions.none())
 
     @commands.command(name="lizaai", aliases=["liza"])
     async def lizaai_command(self, ctx, *, message: str = None):
