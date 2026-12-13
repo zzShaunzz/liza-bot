@@ -25,7 +25,8 @@ class Game:
     """One game.
 
     io must provide:
-      say(text), dialogue([(name, line)]), tag(name) -> "emoji **name**",
+      say(text), final(text) (kept after the game), dialogue([(name, line)]),
+      tag(name) -> "emoji **name**",
       vote(alive, seconds) -> {user_id: name}
     """
 
@@ -45,6 +46,7 @@ class Game:
         self.clue_order = self.rng.sample(keys, len(keys))
         self.planted = self.rng.choice(keys)  # this clue lies, until forensics catches it
         self.exposed = False
+        self.last_talk = []                  # so the next conversation can follow on
         self.clues = []                      # revealed clue sentences
         self.revealed = {}                   # feature -> option index
         self.players = {}                    # user_id -> {"correct", "votes", "first"}
@@ -116,7 +118,12 @@ class Game:
             for speaker in self.alive:
                 pool = [n for n in self.alive if n != speaker and self.matching(n)]
                 suspects[speaker] = self.rng.choice(pool or [n for n in self.alive if n != speaker])
+        if self.last_talk:
+            said = "\n".join(f"{n}: {line}" for n, line in self.last_talk[-5:])
+            extra = f"{extra}\nWhat was just said:\n{said}"
+        await self.io.say("### 🗯️ Who did it?" if accusing else "### 💬 Cousin chatter")
         lines = await self.story.discussion(list(self.alive), self.context(setting, extra), suspects)
+        self.last_talk = lines
         await self.io.dialogue(lines)
         await self.pause(LINE_DELAY)
 
@@ -126,15 +133,18 @@ class Game:
         setting = await self.story.intro()
         await self.io.say(f"# 🔪 Murder Mystery\n{setting}")
         await self.io.say(
-            "**How to play:** one cousin is secretly the murderer. Each murder leaves a clue. "
-            "Match it against everyone's belongings, then vote. **Careful: one of the first four clues "
-            "is planted and false.** More than half the votes sends someone out. Every correct vote "
-            "earns you a point.\n\n**The suspects**\n" + self.roster()
+            "### 📖 How to play\n"
+            "🔪 One cousin is secretly the murderer\n"
+            "🔎 Each murder leaves a clue. Match it to people's items\n"
+            "⚠️ **One of the first four clues is planted and false**\n"
+            "🗳️ More than half the votes sends someone out\n"
+            "⭐ Every correct vote earns you a point\n"
+            "### 🧾 The suspects\n" + self.roster()
         )
         extra = ""
         for number in itertools.count(1):
             await self.pause(LINE_DELAY)
-            await self.io.say(f"## Round {number}")
+            await self.io.say(f"## 🕯️ Round {number}")
             await self.talk(setting, accusing=bool(self.dead), extra=extra)
 
             victim = self.rng.choice([n for n in self.alive if n != self.murderer])
@@ -143,14 +153,15 @@ class Game:
             self.dead[victim] = f"murdered, round {number}"
             clue = self.next_clue()
             found = f"🔎 **Clue:** {clue}" if clue else "🔎 The murderer left nothing new behind."
-            await self.io.say(f"### 🌑 The lights go out...\n{story}\n\n💀 {self.io.tag(victim)} is dead.\n{found}")
+            await self.io.say(f"### 🌑 The lights go out...\n*{' '.join(story.split())}*\n\n"
+                              f"💀 {self.io.tag(victim)} is dead.\n{found}")
             if len(self.alive) <= FINAL_ALIVE:
                 break
 
             await self.pause(LINE_DELAY)
             await self.talk(setting, accusing=True)
             await self.io.say(
-                "**Who's left**\n" + self.roster() + "\n\n**Clues so far**\n"
+                "### 🧾 Who's left\n" + self.roster() + "\n### 🔎 Clues so far\n"
                 + "\n".join(f"• {c}" for c in self.clues)
             )
 
@@ -161,13 +172,13 @@ class Game:
                 if pick == self.murderer:
                     record["correct"] += 1
                     record["first"] = record["first"] or number
-            tally = ", ".join(f"{n} {c}" for n, c in Counter(votes.values()).most_common()) or "no votes"
+            tally = "\n".join(f"{'▮' * min(c, 15)} **{c}**  {n}" for n, c in Counter(votes.values()).most_common()) or "No votes"
             chosen = majority(votes)
 
             if chosen == self.murderer:
                 winners = " ".join(f"<@{u}>" for u, p in votes.items() if p == chosen)
-                await self.io.say(
-                    f"🗳️ {tally}\n## 🎉 Case closed!\n{self.io.tag(chosen)} **was the murderer!** "
+                await self.io.final(
+                    f"### 🗳️ Votes\n{tally}\n## 🎉 Case closed!\n{self.io.tag(chosen)} **was the murderer!** "
                     f"Great detective work, {winners}"
                 )
                 return True
@@ -175,14 +186,14 @@ class Game:
                 self.alive.remove(chosen)
                 self.dead[chosen] = f"wrongly voted out, round {number}"
                 extra = f"{chosen} was just voted out and turned out to be innocent."
-                await self.io.say(f"🗳️ {tally}\n{self.io.tag(chosen)} is thrown out... **and was innocent.** 😬")
+                await self.io.say(f"### 🗳️ Votes\n{tally}\n\n{self.io.tag(chosen)} is thrown out... **and was innocent.** 😬")
                 if len(self.alive) <= FINAL_ALIVE:
                     break
             else:
                 extra = "The last vote had no majority."
-                await self.io.say(f"🗳️ {tally}\nNo majority. Everyone stays... for now.")
+                await self.io.say(f"### 🗳️ Votes\n{tally}\n\nNo majority. Everyone stays... for now.")
 
-        await self.io.say(
+        await self.io.final(
             f"## 🩸 The murderer wins\nOnly {len(self.alive)} remain. It was "
             f"{self.io.tag(self.murderer)} all along!"
         )

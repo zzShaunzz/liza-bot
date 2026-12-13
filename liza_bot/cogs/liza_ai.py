@@ -110,7 +110,6 @@ class LizaAI(commands.Cog):
     @commands.command(name="testliza")
     async def test_liza(self, ctx):
         """Test Liza's API connection"""
-        await ctx.send(f"🍭 Liza has {len(api_keys())} juice boxes ready!")
         try:
             await chat([{"role": "user", "content": "Say 'Hello Liza!'"}], max_tokens=200)
             await ctx.send("✅ Liza's juice boxes are working!")

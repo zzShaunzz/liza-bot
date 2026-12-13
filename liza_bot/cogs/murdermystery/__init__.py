@@ -10,6 +10,7 @@ from discord.ext import commands
 
 from .cast import EMOJI
 from .game import LINE_DELAY, Game
+from .history import LogView, clear_old_games, delete_all, outcome
 from .scores import Scores
 from .story import Story
 from .styles import Styles
@@ -17,6 +18,7 @@ from .styles import Styles
 log = logging.getLogger("murdermystery")
 
 CHANNEL_ID = 1581479814643195934
+CLEANUP_DELAY = 20         # seconds to read the ending before the story is deleted
 MIN_VOTE_SECONDS = 10      # an early finish never closes a vote sooner than this
 # True: only the person who started a game, or a moderator (Manage Messages), can /stopmm.
 RESTRICT_STOP = True
@@ -81,6 +83,9 @@ class ChannelIO:
 
     def __init__(self, channel):
         self.channel = channel
+        self.story_messages = []    # deleted when the game ends
+        self.transcript = []        # everything said, for /mmgamelogs
+        self.verdict = ""
         self.emojis = {}
         server = {e.name.lower(): e for e in channel.guild.emojis}
         for name, wanted in EMOJI.items():
@@ -93,10 +98,17 @@ class ChannelIO:
         emoji = self.emojis.get(name)
         return f"{emoji} **{name}**" if emoji else f"**{name}**"
 
-    async def say(self, text):
+    async def say(self, text, keep=False):
         # Only ping people the game mentions on purpose; never @everyone or roles.
         allowed = discord.AllowedMentions(everyone=False, roles=False, users=True)
-        await self.channel.send(text[:2000], allowed_mentions=allowed)
+        message = await self.channel.send(text[:2000], allowed_mentions=allowed)
+        self.transcript.append(text[:2000])
+        if not keep:
+            self.story_messages.append(message)
+
+    async def final(self, text):
+        self.verdict = self.verdict or text
+        await self.say(text, keep=True)
 
     async def dialogue(self, lines):
         """One message per speaker, each starting with a blank line. Nothing is edited."""
@@ -104,13 +116,16 @@ class ChannelIO:
             async with self.channel.typing():
                 await asyncio.sleep(LINE_DELAY / 2)
             # Discord trims leading blank lines, so an invisible character keeps the gap
-            text = f"\u200b\n{self.tag(name)}: {line}"
-            await self.channel.send(text[:2000], allowed_mentions=discord.AllowedMentions.none())
+            text = f"\u200b\n{self.tag(name)}\n> {line}"
+            message = await self.channel.send(text[:2000], allowed_mentions=discord.AllowedMentions.none())
+            self.story_messages.append(message)
+            self.transcript.append(text.lstrip("\u200b\n"))
 
     async def vote(self, alive, seconds):
         view = VoteView(alive, {n: self.tag(n) for n in alive}, self.emojis)
         closes = int(discord.utils.utcnow().timestamp()) + seconds
         message = await self.channel.send(f"🗳️ **Vote now!** Voting closes <t:{closes}:R>, or sooner if every voter presses ⏩.", view=view)
+        self.story_messages.append(message)
         try:
             await asyncio.wait_for(view.done.wait(), timeout=seconds)
         except asyncio.TimeoutError:
@@ -133,41 +148,88 @@ class MurderMystery(commands.Cog):
         self.styles = Styles(os.path.join(os.getenv("DATA_DIR", "."), "murdermystery_styles.json"))
         self.task = None        # the running game, if any
         self.starter = None
+        self.startup = None
+        self.cleanups = set()
 
     async def cog_unload(self):
         if self.running():
             self.task.cancel()
+        if self.startup:
+            self.startup.cancel()
         self.scores.db.close()
 
-    async def chat_styles(self, channel):
+    @commands.Cog.listener()
+    async def on_ready(self):
+        if self.startup is None:    # on_ready can fire again after reconnects
+            self.startup = asyncio.create_task(self.prepare())
+
+    async def prepare(self):
+        """Once per start: clear leftover games, then learn chat styles if not saved."""
+        channel = self.bot.get_channel(CHANNEL_ID)
+        if not channel:
+            log.warning("Game channel not found")
+            return
+        try:
+            if not self.running():
+                removed = await clear_old_games(channel, self.bot.user, self.scores)
+                log.info("Removed %d old game messages", removed)
+        except Exception:
+            log.exception("Could not clear old games")
+        try:
+            await self.learn(channel.guild)
+        except Exception:
+            log.exception("Could not learn chat styles")
+
+    async def learn(self, guild, relearn=False):
+        if os.getenv("MM_CHAT_STYLE", "on").lower() != "off":
+            await self.styles.ensure(guild, self.story, relearn=relearn)
+
+    def chat_styles(self, guild):
+        """Saved notes, instantly. Anything missing is filled in quietly in the background."""
         if os.getenv("MM_CHAT_STYLE", "on").lower() == "off":
             return {}
-        if self.styles.stale():
-            try:
-                await channel.send("🔍 Studying how everyone talks... (up to a minute, about once a week)")
-                await asyncio.wait_for(self.styles.refresh(channel.guild, self.story), timeout=60)
-            except Exception:
-                log.exception("Could not learn chat styles; using the default personalities")
+        if self.styles.missing():
+            self.in_background(self.learn(guild))
         return self.styles.notes
+
+    def in_background(self, job):
+        task = asyncio.create_task(job)
+        self.cleanups.add(task)
+        task.add_done_callback(self.cleanups.discard)
 
     def running(self):
         return self.task is not None and not self.task.done()
 
-    async def play(self, channel):
+    async def play(self, channel, opening=None):
         io = ChannelIO(channel)
         try:
-            game = Game(io, self.story, styles=await self.chat_styles(channel))
+            game = Game(io, self.story, styles=self.chat_styles(channel.guild))
             await game.run()
             self.scores.add_game(channel.guild.id, game.results())
-            await game.io.say(game.stats() + "\n\nSee all-time rankings with `/mmleaderboard`.")
+            await io.final(game.stats() + "\n\nSee all-time rankings with `/mmleaderboard`, "
+                           "or the full story with `/mmgamelogs`.")
+            self.scores.save_log(channel.guild.id, outcome(io.verdict), io.transcript)
         except asyncio.CancelledError:
             raise
         except Exception:
             log.exception("Game crashed")
             try:
-                await channel.send("⚠️ Something went wrong, so this game has ended. No points were counted.")
+                await io.say("⚠️ Something went wrong, so this game has ended. No points were counted.", keep=True)
             except discord.HTTPException:
                 pass
+        finally:
+            self.in_background(self.tidy(io, opening))
+
+    async def tidy(self, io, opening):
+        """Remove the story, leaving only the results."""
+        await asyncio.sleep(CLEANUP_DELAY)
+        messages = list(io.story_messages)
+        if opening:
+            try:
+                messages.append(await opening.original_response())
+            except discord.HTTPException:
+                pass
+        await delete_all(messages)
 
     @app_commands.command(name="murdermystery", description="Start a murder mystery game")
     @app_commands.guild_only()
@@ -186,7 +248,7 @@ class MurderMystery(commands.Cog):
             return
         # Claim the game slot before any await, so two people can't start at once.
         self.starter = interaction.user.id
-        self.task = asyncio.create_task(self.play(interaction.channel))
+        self.task = asyncio.create_task(self.play(interaction.channel, interaction))
         await interaction.response.send_message(f"{interaction.user.mention} started a murder mystery! 🕵️")
 
 
@@ -222,6 +284,25 @@ class MurderMystery(commands.Cog):
             )
         embed = discord.Embed(title="🕵️ Detective Leaderboard", description="\n".join(lines))
         await interaction.response.send_message(embed=embed)
+
+
+    @app_commands.command(name="mmgamelogs", description="Read past murder mystery games")
+    @app_commands.guild_only()
+    async def mmgamelogs(self, interaction: discord.Interaction):
+        games = self.scores.recent_logs(interaction.guild_id)
+        if not games:
+            await interaction.response.send_message("No finished games are logged yet.", ephemeral=True)
+            return
+        view = LogView(self.scores, interaction.guild_id, games)
+        await interaction.response.send_message("🗂️ Past games:", view=view, ephemeral=True)
+
+    @commands.command(name="mmrelearn")
+    @commands.has_permissions(manage_messages=True)
+    async def mmrelearn(self, ctx):
+        """Read chat history again and rebuild the saved styles."""
+        await ctx.send("🔍 Reading chat history again. This can take a few minutes.")
+        await self.learn(ctx.guild, relearn=True)
+        await ctx.send(f"✅ Learned styles for {len(self.styles.notes)} of 10 characters.")
 
 
 async def setup(bot):

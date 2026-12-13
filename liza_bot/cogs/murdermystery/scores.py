@@ -1,5 +1,7 @@
 """Server-wide leaderboard, saved in a small database file so it survives restarts."""
+import json
 import sqlite3
+import time
 
 
 class Scores:
@@ -10,7 +12,28 @@ class Scores:
             "guild INTEGER, user INTEGER, correct INTEGER, votes INTEGER, games INTEGER,"
             "PRIMARY KEY (guild, user))"
         )
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS logs ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, guild INTEGER, ended REAL, outcome TEXT, transcript TEXT)"
+        )
         self.db.commit()
+
+    def save_log(self, guild, outcome, transcript, when=None):
+        text = json.dumps(transcript)
+        with self.db:
+            if not self.db.execute("SELECT 1 FROM logs WHERE guild = ? AND transcript = ?", (guild, text)).fetchone():
+                self.db.execute("INSERT INTO logs (guild, ended, outcome, transcript) VALUES (?, ?, ?, ?)",
+                                (guild, when or time.time(), outcome, text))
+
+    def recent_logs(self, guild, limit=25):
+        """[(number, ended, outcome)], newest first."""
+        return self.db.execute(
+            "SELECT id, ended, outcome FROM logs WHERE guild = ? ORDER BY ended DESC LIMIT ?", (guild, limit)
+        ).fetchall()
+
+    def log(self, guild, number):
+        row = self.db.execute("SELECT transcript FROM logs WHERE guild = ? AND id = ?", (guild, number)).fetchone()
+        return json.loads(row[0]) if row else []
 
     def add_game(self, guild, results):
         """results: {user_id: (correct_votes, total_votes)}"""
