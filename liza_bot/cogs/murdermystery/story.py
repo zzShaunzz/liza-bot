@@ -6,7 +6,7 @@ import logging
 import os
 import random
 
-import httpx
+from cogs.openrouter import AIError, chat
 
 from .cast import CHARACTERS, NAMES
 
@@ -39,28 +39,15 @@ class Story:
         self.use_openrouter = True
 
     async def _ask_openrouter(self, prompt):
-        """Uses the same keys and MODEL as the rest of the bot."""
-        keys = [k for i in range(1, 8) if (k := os.getenv(f"OPENROUTER_API_KEY_{i}"))]
-        for key in random.sample(keys, len(keys))[:2]:
-            try:
-                async with httpx.AsyncClient(timeout=15.0) as http:
-                    reply = await http.post(
-                        "https://openrouter.ai/api/v1/chat/completions",
-                        headers={"Authorization": f"Bearer {key}"},
-                        json={
-                            "model": os.getenv("MODEL", "meta-llama/llama-3.3-70b-instruct:free"),
-                            "messages": [{"role": "system", "content": SYSTEM},
-                                         {"role": "user", "content": prompt}],
-                            "max_tokens": 700,
-                        },
-                    )
-                    reply.raise_for_status()
-                    text = (reply.json()["choices"][0]["message"]["content"] or "").strip()
-                    if text:
-                        return text
-            except Exception as e:
-                log.warning("OpenRouter request failed: %s", e)
-        return None
+        """Uses the same keys and models as the rest of the bot."""
+        try:
+            return await chat(
+                [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}],
+                timeout=15.0, deadline=25.0, max_tokens=1500,
+            )
+        except AIError as e:
+            log.warning("OpenRouter request failed: %s", e)
+            return None
 
     async def _ask(self, prompt):
         if self.client is None:

@@ -1,38 +1,28 @@
 import discord
 from discord.ext import commands
 from discord import app_commands
-import asyncio, re, random, requests, os, json
+import re, random
 from dotenv import load_dotenv
+from cogs.openrouter import AIError, api_keys, chat, models
 import logging
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# Load API keys
-OPENROUTER_API_KEYS = [
-    os.getenv("OPENROUTER_API_KEY_1"),
-    os.getenv("OPENROUTER_API_KEY_2"),
-    os.getenv("OPENROUTER_API_KEY_3"),
-    os.getenv("OPENROUTER_API_KEY_4"),
-    os.getenv("OPENROUTER_API_KEY_5"),
-    os.getenv("OPENROUTER_API_KEY_6"),
-]
-
 BOT_CHANNEL_ID = 1271294510164607008  # Original Liza channel
 COMMAND_CHANNEL_ID = 1451423055426355220  # New channel for !lizaai command
-OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
-# Default to a reliable model that works on OpenRouter
-MODEL = os.getenv("MODEL", "meta-llama/llama-3.3-70b-instruct:free")
 
-# List of reliable free models on OpenRouter
-RELIABLE_MODELS = [
-    "meta-llama/llama-3.3-70b-instruct:free",
-    "google/gemma-2-9b-it:free",
-    "microsoft/phi-3.5-mini-instruct:free",
-    "qwen/qwen-2.5-32b-instruct:free",
-    "mistralai/mistral-7b-instruct:free"
-]
+# What Liza says when every model fails
+SORRY = {
+    401: "Liza's juice box key doesn't work! (Invalid API key) 🔑",
+    402: "Liza's juice box is out of juice! (No credits) 🧃",
+    429: "Liza drank too much juice too fast! (Rate limited) 🚰",
+}
+
+async def liza_reply(prompt):
+    text = await chat([{"role": "user", "content": prompt}], temperature=1.1, max_tokens=800)
+    return text[:2000]
 
 class LizaAI(commands.Cog):
     def __init__(self, bot):
@@ -40,7 +30,7 @@ class LizaAI(commands.Cog):
         self._processing_ids = set()  # 🛡️ prevents double-processing the same message
         print("[LizaAI] Cog initialized!")
         print(f"[LizaAI] Listening in channels: {BOT_CHANNEL_ID} (mentions) and {COMMAND_CHANNEL_ID} (!lizaai)")
-        print(f"[LizaAI] Using model: {MODEL}")
+        print(f"[LizaAI] Models to try: {models()}")
 
     def liza_personality(self, message_content, username):
         moods = [
@@ -61,7 +51,7 @@ class LizaAI(commands.Cog):
             f"and full of imagination.\n\n"
             f"Only respond when you're mentioned by name (\"Liza\") or pinged. Only reply in the channel meant for you.\n\n"
             f"User {username} said: \"{message_content}\"\n\n"
-            f"Reply in a creative toddler voice using silly logic, giggles, and made-up words. Replies should feel spontaneous and different every time."
+            f"Reply in a creative toddler voice using silly logic, giggles, and made-up words. Replies should feel spontaneous and different every time. Keep it to 1-3 short sentences."
         )
 
     @commands.Cog.listener()
@@ -94,103 +84,13 @@ class LizaAI(commands.Cog):
         self._processing_ids.add(message.id)
 
         try:
-            # Select a random API key
-            api_keys = [key for key in OPENROUTER_API_KEYS if key]
-            if not api_keys:
-                print("❌ No API keys found!")
-                await message.channel.send("Liza's juice box is empty! No API keys found. 😢")
-                return
-
-            api_key = random.choice(api_keys)
-
             prompt = self.liza_personality(message.content, message.author.display_name)
-            print(f"📝 Prompt length: {len(prompt)} chars")
-
-            headers = {
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-                "HTTP-Referer": "https://discord.com",
-                "X-Title": "Liza Toddler Bot"
-            }
-
-            # Try the configured model first, then fall back to reliable models
-            models_to_try = [MODEL] + RELIABLE_MODELS
-
-            for model_to_try in models_to_try:
-                try:
-                    print(f"🤖 Trying model: {model_to_try}")
-
-                    payload = {
-                        "model": model_to_try,
-                        "messages": [{"role": "user", "content": prompt}],
-                        "temperature": 1.3,
-                        "top_p": 0.9,
-                        "max_tokens": 140
-                    }
-
-                    print(f"🚀 Sending request to OpenRouter with model: {model_to_try}")
-
-                    response = await asyncio.to_thread(requests.post, OPENROUTER_URL, headers=headers, json=payload, timeout=30)
-                    print(f"📡 Response status: {response.status_code}")
-
-                    if response.status_code in (404, 429) or response.status_code >= 500:
-                        print(f"❌ Model {model_to_try} unavailable ({response.status_code}), trying next...")
-                        continue
-
-                    response.raise_for_status()
-
-                    data = response.json()
-
-                    if "choices" in data and len(data["choices"]) > 0:
-                        liza_reply = (data["choices"][0]["message"]["content"] or "").strip()[:2000]
-                        if not liza_reply:
-                            continue
-                        print(f"💬 Liza's reply: {liza_reply}")
-                        await message.channel.send(liza_reply, allowed_mentions=discord.AllowedMentions.none())
-                        return  # Success, exit the loop
-                    else:
-                        print(f"❌ No choices in response: {data}")
-                        break  # Exit loop if no choices
-
-                except requests.exceptions.HTTPError as e:
-                    if e.response is not None and e.response.status_code == 404:
-                        print(f"❌ Model {model_to_try} not found (404)")
-                        continue  # Try next model
-                    else:
-                        raise  # Re-raise other HTTP errors
-                except (json.JSONDecodeError, KeyError, IndexError) as e:
-                    print(f"❌ Malformed response from {model_to_try}: {e}")
-                    continue  # Try next model instead of crashing
-
-            # If we get here, all models failed or no choices
-            await message.channel.send("Liza got confused and started babbling nonsense! 🍼")
-
-        except requests.exceptions.Timeout:
-            print("⏰ Request timed out!")
-            await message.channel.send("Liza got distracted by a butterfly and forgot what she was saying! 🦋")
-        except requests.exceptions.HTTPError as e:
-            print(f"❌ HTTP Error: {e}")
-            if hasattr(e, 'response') and e.response is not None:
-                error_text = e.response.text[:100] if e.response.text else "No error text"
-                print(f"❌ Error details: {error_text}")
-
-                if e.response.status_code == 401:
-                    await message.channel.send("Liza's juice box key doesn't work! (Invalid API key) 🔑")
-                elif e.response.status_code == 429:
-                    await message.channel.send("Liza drank too much juice too fast! (Rate limited) 🚰")
-                elif e.response.status_code == 400:
-                    await message.channel.send("Liza mixed up her words! (Bad request) 🤪")
-                elif e.response.status_code == 404:
-                    await message.channel.send("Liza can't find her favorite toy! (Model not found) 🧸")
-                else:
-                    await message.channel.send(f"Liza spilled her juice! (Error {e.response.status_code}) 😢")
-            else:
-                await message.channel.send("Liza spilled her juice and can't talk 😢")
-        except Exception as e:
-            print(f"❌ Unexpected error: {type(e).__name__}: {e}")
-            import traceback
-            traceback.print_exc()
-            await message.channel.send("Liza got tangled in her blanket and needs help! 🐻")
+            async with message.channel.typing():
+                reply = await liza_reply(prompt)
+            await message.channel.send(reply, allowed_mentions=discord.AllowedMentions.none())
+        except AIError as e:
+            print(f"❌ Liza could not reply: {e}")
+            await message.channel.send(SORRY.get(e.status, "Liza got confused and started babbling nonsense! 🍼"))
         finally:
             self._processing_ids.discard(message.id)
 
@@ -201,8 +101,7 @@ class LizaAI(commands.Cog):
             return
 
         # Test the API connection
-        api_keys = [key for key in OPENROUTER_API_KEYS if key]
-        if not api_keys:
+        if not api_keys():
             await interaction.response.send_message("❌ Liza's juice boxes are all empty!", ephemeral=True)
             return
 
@@ -211,34 +110,12 @@ class LizaAI(commands.Cog):
     @commands.command(name="testliza")
     async def test_liza(self, ctx):
         """Test Liza's API connection"""
-        api_keys = [key for key in OPENROUTER_API_KEYS if key]
-        await ctx.send(f"🍭 Liza has {len(api_keys)} juice boxes ready!")
-
-        # Test the simplest possible request
-        if api_keys:
-            try:
-                test_key = api_keys[0]
-                headers = {
-                    "Authorization": f"Bearer {test_key}",
-                    "Content-Type": "application/json",
-                    "HTTP-Referer": "https://discord.com",
-                    "X-Title": "Liza Toddler Bot"
-                }
-
-                # Test with a reliable model
-                test_payload = {
-                    "model": "meta-llama/llama-3.3-70b-instruct:free",
-                    "messages": [{"role": "user", "content": "Say 'Hello Liza!'"}],
-                    "max_tokens": 10
-                }
-
-                test_response = await asyncio.to_thread(requests.post, OPENROUTER_URL, headers=headers, json=test_payload, timeout=10)
-                if test_response.status_code == 200:
-                    await ctx.send("✅ Liza's juice boxes are working!")
-                else:
-                    await ctx.send(f"❌ Juice box test failed: {test_response.status_code}")
-            except Exception as e:
-                await ctx.send(f"❌ Juice box test error: {e}")
+        await ctx.send(f"🍭 Liza has {len(api_keys())} juice boxes ready!")
+        try:
+            await chat([{"role": "user", "content": "Say 'Hello Liza!'"}], max_tokens=200)
+            await ctx.send("✅ Liza's juice boxes are working!")
+        except AIError as e:
+            await ctx.send(f"❌ Juice box test failed: {str(e)[:300]}", allowed_mentions=discord.AllowedMentions.none())
 
     @commands.command(name="lizaai", aliases=["liza"])
     async def lizaai_command(self, ctx, *, message: str = None):
@@ -255,99 +132,19 @@ class LizaAI(commands.Cog):
 
         print(f"🎯 !lizaai command from {ctx.author}: {message}")
 
-        # Show typing indicator
         async with ctx.channel.typing():
-            # Select a random API key
-            api_keys = [key for key in OPENROUTER_API_KEYS if key]
-            if not api_keys:
-                await ctx.send("Liza's juice box is empty! No API keys found. 😢")
-                return
-
-            api_key = random.choice(api_keys)
-
             try:
-                # Create a prompt for the command channel
-                prompt = self.liza_personality(message, ctx.author.display_name)
-
-                headers = {
-                    "Authorization": f"Bearer {api_key}",
-                    "Content-Type": "application/json",
-                    "HTTP-Referer": "https://discord.com",
-                    "X-Title": "Liza Toddler Bot"
-                }
-
-                # Try models in order
-                models_to_try = [MODEL] + RELIABLE_MODELS
-
-                for model_to_try in models_to_try:
-                    try:
-                        payload = {
-                            "model": model_to_try,
-                            "messages": [{"role": "user", "content": prompt}],
-                            "temperature": 1.3,
-                            "top_p": 0.9,
-                            "max_tokens": 140
-                        }
-
-                        response = await asyncio.to_thread(requests.post, OPENROUTER_URL, headers=headers, json=payload, timeout=30)
-
-                        if response.status_code in (404, 429) or response.status_code >= 500:
-                            continue  # Try next model
-
-                        response.raise_for_status()
-
-                        data = response.json()
-
-                        if "choices" in data and len(data["choices"]) > 0:
-                            liza_reply = (data["choices"][0]["message"]["content"] or "").strip()[:2000]
-                            if not liza_reply:
-                                continue
-                            await ctx.send(liza_reply, allowed_mentions=discord.AllowedMentions.none())
-                            return
-
-                    except requests.exceptions.HTTPError as e:
-                        if e.response is not None and e.response.status_code == 404:
-                            continue  # Try next model
-                        else:
-                            raise  # Re-raise other errors
-                    except (json.JSONDecodeError, KeyError, IndexError) as e:
-                        print(f"❌ Malformed response from {model_to_try}: {e}")
-                        continue  # Try next model instead of crashing
-
-                # If we get here, all models failed
-                await ctx.send("Liza got confused and started babbling nonsense! 🍼")
-
-            except requests.exceptions.Timeout:
-                await ctx.send("Liza got distracted by a butterfly and forgot what she was saying! 🦋")
-            except requests.exceptions.HTTPError as e:
-                if hasattr(e, 'response') and e.response is not None:
-                    if e.response.status_code == 401:
-                        await ctx.send("Liza's juice box key doesn't work! (Invalid API key) 🔑")
-                    elif e.response.status_code == 429:
-                        await ctx.send("Liza drank too much juice too fast! (Rate limited) 🚰")
-                    elif e.response.status_code == 404:
-                        await ctx.send("Liza can't find her favorite toy! (Model not found) 🧸")
-                    else:
-                        await ctx.send("Liza spilled her juice! 😢")
-                else:
-                    await ctx.send("Liza spilled her juice and can't talk 😢")
-            except Exception as e:
+                reply = await liza_reply(self.liza_personality(message, ctx.author.display_name))
+                await ctx.send(reply, allowed_mentions=discord.AllowedMentions.none())
+            except AIError as e:
                 print(f"❌ Error in !lizaai command: {e}")
-                await ctx.send("Liza got tangled in her blanket and needs help! 🐻")
+                await ctx.send(SORRY.get(e.status, "Liza got confused and started babbling nonsense! 🍼"))
 
     @commands.command(name="lizamodels")
     async def liza_models(self, ctx):
         """Show available models for Liza"""
-        await ctx.send(
-            "🍭 **Liza's Available Models:**\n"
-            f"• Current: `{MODEL}`\n"
-            "• Reliable backups:\n"
-            "  - `meta-llama/llama-3.3-70b-instruct:free`\n"
-            "  - `google/gemma-2-9b-it:free`\n"
-            "  - `microsoft/phi-3.5-mini-instruct:free`\n"
-            "  - `qwen/qwen-2.5-32b-instruct:free`\n"
-            "  - `mistralai/mistral-7b-instruct:free`"
-        )
+        listed = "\n".join(f"• `{m}`" for m in models())
+        await ctx.send(f"🍭 **Liza's models, tried in order:**\n{listed}")
 
 async def setup(bot):
     await bot.add_cog(LizaAI(bot))

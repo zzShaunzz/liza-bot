@@ -1,6 +1,5 @@
 import os
 import re
-import httpx
 import asyncio
 import logging
 import discord
@@ -12,6 +11,7 @@ from dotenv import load_dotenv
 from discord.ext import commands
 from discord import Interaction, app_commands, ui
 from collections import defaultdict
+from cogs.openrouter import chat
 
 # --- Constants ---
 VERSION = "2.7.0"
@@ -332,28 +332,8 @@ init_db()
 
 # --- AI Integration ---
 async def send_openrouter_request(payload):
-    tried_keys = set()
-    for key in OPENROUTER_API_KEYS:
-        if key in tried_keys:
-            continue
-        headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
-        try:
-            async with httpx.AsyncClient() as client:
-                response = await client.post(
-                    "https://openrouter.ai/api/v1/chat/completions",
-                    json=payload,
-                    headers=headers,
-                    timeout=30
-                )
-                response.raise_for_status()
-                return response.json()
-        except httpx.HTTPStatusError as e:
-            tried_keys.add(key)
-            if e.response.status_code in [401, 402, 429]:
-                logger.warning(f"Key failed with status {e.response.status_code}, trying next...")
-                continue
-            raise
-    raise RuntimeError("All OpenRouter keys exhausted or invalid.")
+    text = await chat(payload["messages"], temperature=payload["temperature"])
+    return {"choices": [{"message": {"content": text}}]}
 
 async def generate_ai_text(messages, temperature=0.8):
     if not OPENROUTER_API_KEYS:
