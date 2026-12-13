@@ -2,7 +2,7 @@ import os
 import discord
 from discord.ext import commands
 
-OWNER_ID = int(os.getenv("OWNER_ID"))  # ← Loaded securely from Replit secrets
+OWNER_ID = int(os.getenv("OWNER_ID") or 0)  # unset no longer crashes the cog
 
 class MessageCog(commands.Cog):
     def __init__(self, bot):

@@ -6,7 +6,6 @@ from flask import Flask
 from threading import Thread
 from dotenv import load_dotenv
 import sys
-import traceback
 import logging
 
 # 🧠 Logging setup for container visibility
@@ -33,7 +32,8 @@ def home():
     return "Bot is alive!"
 
 def keep_alive():
-    Thread(target=lambda: app.run(host="0.0.0.0", port=8080)).start()
+    # daemon=True: if the bot crashes, the process exits so the host can restart it
+    Thread(target=lambda: app.run(host="0.0.0.0", port=8080), daemon=True).start()
 
 # 🤖 Bot & Intents
 intents = discord.Intents.default()
@@ -69,7 +69,11 @@ HEART_EMOJIS = ["❤️","🧡","💛","💚","💙","💜","🖤","🤍","🤎"
 processed_messages = set()
 forwarded_hashes = set()
 HASH_ORIGINS, HASH_SOURCE, LOGGED_DUPES = {}, {}, set()
-HASH_FILE = "forwarded_hashes.txt"
+DATA_DIR = os.getenv("DATA_DIR", ".")  # point at a persistent volume to survive redeploys
+os.makedirs(DATA_DIR, exist_ok=True)
+HASH_FILE = os.path.join(DATA_DIR, "forwarded_hashes.txt")
+forward_lock = asyncio.Lock()
+starred_messages = set()
 
 if os.path.exists(HASH_FILE):
     with open(HASH_FILE, "r") as f:
@@ -100,6 +104,11 @@ async def compute_hash(attachment: discord.Attachment) -> str:
     return hashlib.sha256(data).hexdigest()
 
 async def forward_media(msg: discord.Message):
+    # One at a time, so two quick reactions cannot forward the same post twice
+    async with forward_lock:
+        await _forward_media(msg)
+
+async def _forward_media(msg: discord.Message):
     if msg.id in processed_messages:
         return
 
@@ -152,7 +161,35 @@ async def forward_media(msg: discord.Message):
 
     processed_messages.add(msg.id)
 
+async def run_cleardupe(channel, guild, trigger=None, processing=None):
+    """Delete the bot's own reposts whose attachments all appear in an earlier message."""
+    seen, removed, failed = set(), 0, 0
+    async for msg in channel.history(limit=1000, oldest_first=True):
+        if not msg.attachments:
+            continue
+        try:
+            hashes = [await compute_hash(a) for a in msg.attachments]
+        except discord.HTTPException:
+            continue
+        if msg.author.id == bot.user.id and all(h in seen for h in hashes):
+            try:
+                await msg.delete()
+                removed += 1
+            except discord.HTTPException:
+                failed += 1
+        else:
+            seen.update(hashes)
+
+    result = f"✅ Removed {removed} duplicate post(s)."
+    if failed:
+        result += f" Could not delete {failed}."
+    if processing:
+        await processing.edit(content=result)
+    else:
+        await channel.send(result)
+
 @bot.command(name="cleardupe")
+@commands.has_permissions(manage_messages=True)
 async def cleardupe_legacy(ctx):
     if ctx.channel.id != TARGET_CHANNEL_ID:
         await ctx.send("❌ Run in the target channel.")
@@ -161,6 +198,7 @@ async def cleardupe_legacy(ctx):
     await run_cleardupe(ctx.channel, ctx.guild, trigger=ctx.message, processing=processing)
 
 @tree.command(name="cleardupe", description="Scan and remove duplicated media")
+@app_commands.default_permissions(manage_messages=True)
 async def cleardupe_slash(interaction: discord.Interaction):
     trouble = bot.get_channel(TROUBLESHOOT_CHANNEL_ID)
 
@@ -181,10 +219,10 @@ async def debug_status(ctx):
     embed = discord.Embed(title="🧠 Bot Debug Status", color=0x00FFAA)
     embed.add_field(name="Bot User", value=str(bot.user), inline=False)
     embed.add_field(name="Guild", value=ctx.guild.name if ctx.guild else "DM", inline=False)
-    embed.add_field(name="Channel", value=ctx.channel.name, inline=False)
+    embed.add_field(name="Channel", value=getattr(ctx.channel, "name", "DM"), inline=False)
 
     zombie_channel_id = os.getenv("ZOMBIE_CHANNEL_ID")
-    openrouter_key = os.getenv("OPENROUTER_API_KEY")
+    openrouter_key = any(os.getenv(f"OPENROUTER_API_KEY_{i}") for i in range(1, 8))
     model_name = os.getenv("MODEL", "openrouter/mixtral")
 
     embed.add_field(name="ZOMBIE_CHANNEL_ID", value=zombie_channel_id or "❌ Not set", inline=False)
@@ -201,7 +239,6 @@ async def on_raw_reaction_add(payload):
     emoji = str(payload.emoji)
     if payload.channel_id != SOURCE_CHANNEL_ID: return
     if emoji not in HEART_EMOJIS and emoji != TRIGGER_EMOJI: return
-    if payload.message_id in processed_messages: return
 
     trouble = bot.get_channel(TROUBLESHOOT_CHANNEL_ID)
     channel = bot.get_channel(payload.channel_id)
@@ -211,16 +248,17 @@ async def on_raw_reaction_add(payload):
 
     await forward_media(msg)
 
-    if emoji == TRIGGER_EMOJI:
+    if emoji == TRIGGER_EMOJI and msg.id not in starred_messages:
         starboard = bot.get_channel(STARBOARD_CHANNEL_ID)
         if not starboard: return
         embed = discord.Embed(description=msg.content or "(no text)", color=0xFEE75C)
         embed.set_author(name=msg.author.display_name, icon_url=msg.author.display_avatar.url)
-        embed.set_footer(text=f"⭐ added by <@{payload.user_id}> in #{channel.name}")
+        embed.set_footer(text=f"⭐ added by {payload.member.display_name if payload.member else 'someone'} in #{channel.name}")
         if msg.attachments:
             embed.set_image(url=msg.attachments[0].url)
         try:
             await starboard.send(embed=embed)
+            starred_messages.add(msg.id)
         except discord.Forbidden:
             if trouble: await trouble.send("🚫 Can't post to starboard.")
 
@@ -229,6 +267,11 @@ async def on_guild_channel_pins_update(channel, _):
     if channel.id != SOURCE_CHANNEL_ID: return
     async for msg in channel.history(limit=50):
         if msg.type == discord.MessageType.pins_add:
+            if msg.reference and msg.reference.message_id:
+                try:
+                    await forward_media(await channel.fetch_message(msg.reference.message_id))
+                except discord.HTTPException as e:
+                    logger.warning(f"Could not forward pinned message: {e}")
             try: await msg.delete()
             except discord.Forbidden: pass
         elif msg.pinned:
@@ -243,6 +286,7 @@ async def load_cogs(bot: commands.Bot):
         "cogs.verify",
         "cogs.zombie_game",
         "cogs.message_pull",
+        "cogs.murdermystery",
     ]
 
     for cog in cogs_to_load:
@@ -250,8 +294,7 @@ async def load_cogs(bot: commands.Bot):
             await bot.load_extension(cog)
             logging.info(f"✅ Loaded {cog}")
         except Exception as e:
-            logging.error(f"❌ Failed to load {cog}: {e}")
-            logging.debug(traceback.format_exc())
+            logging.exception(f"❌ Failed to load {cog}: {e}")
 
 # 🏁 Launch Bot
 async def main():

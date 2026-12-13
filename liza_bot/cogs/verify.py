@@ -20,7 +20,8 @@ class VerifyCog(commands.Cog):
         await self.audit_verified_roles()
 
     async def audit_verified_roles(self):
-        guild = self.bot.guilds[0] if self.bot.guilds else None
+        rules = self.bot.get_channel(RULES_CHANNEL_ID)
+        guild = rules.guild if rules else None
         if not guild:
             logging.error("[VerifyCog] ❌ Guild not found.")
             return
@@ -43,6 +44,10 @@ class VerifyCog(commands.Cog):
             if str(reaction.emoji) == "✅":
                 async for user in reaction.users():
                     reacted_user_ids.add(user.id)
+
+        if not reacted_user_ids:
+            logging.warning("[VerifyCog] ⚠️ No ✅ reactions found; skipping so nobody loses their role by mistake.")
+            return
 
         verified_added = 0
         verified_removed = 0
@@ -70,7 +75,8 @@ class VerifyCog(commands.Cog):
 
     @commands.command(name="auditverify")
     async def auditverify_command(self, ctx: commands.Context):
-        if OWNER_ID and ctx.author.id != OWNER_ID:
+        is_admin = ctx.guild is not None and ctx.author.guild_permissions.manage_roles
+        if ctx.author.id != OWNER_ID and not is_admin:
             await ctx.send("🚫 You don't have permission to run this command.")
             return
 
@@ -145,7 +151,7 @@ async def setup(bot: commands.Bot):
     cog = VerifyCog(bot)
     await bot.add_cog(cog)
     try:
-        asyncio.create_task(cog.backfill_verified_users())
+        cog.backfill_task = asyncio.create_task(cog.backfill_verified_users())
         logging.info("[VerifyCog] 🔄 Scheduled backfill_verified_users task.")
         logging.info(f"[VerifyCog] 🛠️ Running bot version: {BUILD_TAG}")
     except Exception as e:

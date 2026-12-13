@@ -4,7 +4,7 @@ from discord import app_commands
 import datetime
 import json
 import os
-import pytz  # ✅ Added for timezone support
+from zoneinfo import ZoneInfo  # pytz gave the daily loop a wrong (-7:53) offset
 
 print("[BirthdayCog] birthday.py was imported.")
 
@@ -37,10 +37,10 @@ class BirthdayCog(commands.Cog):
     def cog_unload(self):
         self.check_birthdays.cancel()
 
-    @tasks.loop(time=datetime.time(hour=0, minute=0, tzinfo=pytz.timezone("US/Pacific")))  # ✅ Runs daily at midnight PST
+    @tasks.loop(time=datetime.time(hour=0, minute=0, tzinfo=ZoneInfo("America/Los_Angeles")))  # ✅ Runs daily at midnight PST
     async def check_birthdays(self):
         await self.bot.wait_until_ready()
-        pst = pytz.timezone("US/Pacific")
+        pst = ZoneInfo("America/Los_Angeles")
         today = datetime.datetime.now(pst).date()
         tomorrow = today + datetime.timedelta(days=1)
         date_key = tomorrow.strftime("%Y-%m-%d")
@@ -74,7 +74,7 @@ class BirthdayCog(commands.Cog):
             json.dump(data, f, indent=2)
 
     def get_closest_birthday(self):
-        pst = pytz.timezone("US/Pacific")
+        pst = ZoneInfo("America/Los_Angeles")
         today = datetime.datetime.now(pst).date()
         soonest_name = None
         min_days = 366
@@ -96,7 +96,7 @@ class BirthdayCog(commands.Cog):
         return soonest_name, min_days
 
     def get_last_birthday(self):
-        pst = pytz.timezone("US/Pacific")
+        pst = ZoneInfo("America/Los_Angeles")
         today = datetime.datetime.now(pst).date()
         latest_name = None
         min_days = 366

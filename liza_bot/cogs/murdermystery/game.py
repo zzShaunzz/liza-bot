@@ -1,0 +1,180 @@
+"""The game rules. Nothing in here talks to Discord directly."""
+import asyncio
+import itertools
+import random
+from collections import Counter
+
+from .cast import FEATURES, NAMES
+
+# ---- Settings you can change ----------------------------------------------
+VOTE_SECONDS = 40      # how long players have to vote each round
+LINE_DELAY = 3.0       # pause between chunks of dialogue
+FINAL_ALIVE = 2        # murderer wins when only this many characters are left
+# ----------------------------------------------------------------------------
+
+
+def majority(votes):
+    """The name picked by more than half of the voters, or None."""
+    if not votes:
+        return None
+    name, count = Counter(votes.values()).most_common(1)[0]
+    return name if count * 2 > len(votes) else None
+
+
+class Game:
+    """One game.
+
+    io must provide:
+      say(text), dialogue([(name, line)]), tag(name) -> "emoji **name**",
+      vote(alive, seconds) -> {user_id: name}
+    """
+
+    def __init__(self, io, story, rng=None, pause=asyncio.sleep):
+        self.io, self.story, self.pause = io, story, pause
+        self.rng = rng or random.Random()
+        self.alive = list(NAMES)
+        self.dead = {}                       # name -> how they left
+        self.murderer = self.rng.choice(NAMES)
+        keys = list(FEATURES)
+        combos = list(itertools.product((0, 1), repeat=len(keys)))
+        self.profile = {
+            name: dict(zip(keys, combo))
+            for name, combo in zip(NAMES, self.rng.sample(combos, len(NAMES)))
+        }
+        self.clue_order = self.rng.sample(keys, len(keys))
+        self.clues = []                      # revealed clue sentences
+        self.revealed = {}                   # feature -> option index
+        self.players = {}                    # user_id -> {"correct", "votes", "first"}
+
+    # ---- helpers ----
+    def belongings(self, name, words=False):
+        out = []
+        for key, choice in self.profile[name].items():
+            icon, label = FEATURES[key]["options"][choice]
+            out.append(label if words else f"{icon} {label}")
+        return ", ".join(out) if words else " · ".join(out)
+
+    def matching(self, name):
+        return all(self.profile[name][k] == v for k, v in self.revealed.items())
+
+    def next_clue(self):
+        for key in self.clue_order:
+            if key not in self.revealed:
+                choice = self.profile[self.murderer][key]
+                self.revealed[key] = choice
+                label = FEATURES[key]["options"][choice][1]
+                clue = FEATURES[key]["clue"].format(label)
+                self.clues.append(clue)
+                return clue
+        return None
+
+    def roster(self):
+        rows = []
+        for name in NAMES:
+            if name in self.dead:
+                rows.append(f"💀 ~~{self.io.tag(name)}~~ ({self.dead[name]})")
+            else:
+                rows.append(f"🟢 {self.io.tag(name)}: {self.belongings(name)}")
+        return "\n".join(rows)
+
+    def context(self, setting, extra=""):
+        people = "\n".join(f"- {n} has: {self.belongings(n, words=True)}" for n in self.alive)
+        out = ", ".join(f"{n} ({how})" for n, how in self.dead.items()) or "nobody"
+        clues = " ".join(self.clues) or "none yet"
+        return (f"Setting: {setting}\nStill here:\n{people}\nGone: {out}\n"
+                f"Clues so far: {clues.replace('**', '')}\n{extra}")
+
+    async def talk(self, setting, accusing, extra=""):
+        suspects = None
+        if accusing:
+            suspects = {}
+            for speaker in self.alive:
+                pool = [n for n in self.alive if n != speaker and self.matching(n)]
+                suspects[speaker] = self.rng.choice(pool or [n for n in self.alive if n != speaker])
+        lines = await self.story.discussion(list(self.alive), self.context(setting, extra), suspects)
+        await self.io.dialogue(lines)
+
+    # ---- main loop ----
+    async def run(self):
+        """Play to the end. Returns True if players caught the murderer."""
+        setting = await self.story.intro()
+        await self.io.say(f"# 🔪 Murder Mystery\n{setting}")
+        await self.io.say(
+            "**How to play:** one cousin is secretly the murderer. Each murder leaves a clue. "
+            "Match it against everyone's belongings, then vote. More than half the votes sends "
+            "someone out. Every correct vote earns you a point.\n\n**The suspects**\n" + self.roster()
+        )
+        extra = ""
+        for number in itertools.count(1):
+            await self.pause(LINE_DELAY * 2)
+            await self.io.say(f"## Round {number}")
+            await self.talk(setting, accusing=bool(self.dead), extra=extra)
+
+            victim = self.rng.choice([n for n in self.alive if n != self.murderer])
+            story = await self.story.murder(victim, setting)
+            self.alive.remove(victim)
+            self.dead[victim] = f"murdered, round {number}"
+            clue = self.next_clue()
+            found = f"🔎 **Clue:** {clue}" if clue else "🔎 The murderer left nothing new behind."
+            await self.io.say(f"### 🌑 The lights go out...\n{story}\n\n💀 {self.io.tag(victim)} is dead.\n{found}")
+            if len(self.alive) <= FINAL_ALIVE:
+                break
+
+            await self.pause(LINE_DELAY)
+            await self.talk(setting, accusing=True)
+            await self.io.say(
+                "**Who's left**\n" + self.roster() + "\n\n**Clues so far**\n"
+                + "\n".join(f"• {c}" for c in self.clues)
+            )
+
+            votes = await self.io.vote(list(self.alive), VOTE_SECONDS)
+            for user, pick in votes.items():
+                record = self.players.setdefault(user, {"correct": 0, "votes": 0, "first": None})
+                record["votes"] += 1
+                if pick == self.murderer:
+                    record["correct"] += 1
+                    record["first"] = record["first"] or number
+            tally = ", ".join(f"{n} {c}" for n, c in Counter(votes.values()).most_common()) or "no votes"
+            chosen = majority(votes)
+
+            if chosen == self.murderer:
+                winners = " ".join(f"<@{u}>" for u, p in votes.items() if p == chosen)
+                await self.io.say(
+                    f"🗳️ {tally}\n## 🎉 Case closed!\n{self.io.tag(chosen)} **was the murderer!** "
+                    f"Great detective work, {winners}"
+                )
+                return True
+            if chosen:
+                self.alive.remove(chosen)
+                self.dead[chosen] = f"wrongly voted out, round {number}"
+                extra = f"{chosen} was just voted out and turned out to be innocent."
+                await self.io.say(f"🗳️ {tally}\n{self.io.tag(chosen)} is thrown out... **and was innocent.** 😬")
+                if len(self.alive) <= FINAL_ALIVE:
+                    break
+            else:
+                extra = "The last vote had no majority."
+                await self.io.say(f"🗳️ {tally}\nNo majority. Everyone stays... for now.")
+
+        await self.io.say(
+            f"## 🩸 The murderer wins\nOnly {len(self.alive)} remain. It was "
+            f"{self.io.tag(self.murderer)} all along!"
+        )
+        return False
+
+    def results(self):
+        return {u: (r["correct"], r["votes"]) for u, r in self.players.items()}
+
+    def stats(self):
+        if not self.players:
+            return "**📊 Game stats**\nNobody voted this game."
+        ranked = sorted(
+            self.players.items(),
+            key=lambda kv: (-kv[1]["correct"], kv[1]["first"] or 99, kv[1]["votes"]),
+        )
+        best = ranked[0][1]["correct"]
+        rows = []
+        for user, r in ranked[:15]:
+            crown = "👑 " if best and r["correct"] == best else "• "
+            first = f", first right in round {r['first']}" if r["first"] else ""
+            rows.append(f"{crown}<@{user}>: {r['correct']}/{r['votes']} correct{first}")
+        return "**📊 Game stats**\n" + "\n".join(rows)

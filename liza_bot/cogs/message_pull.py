@@ -17,9 +17,10 @@ print("[MessagePullCog] messagepull.py was imported.")
 
 # Configuration
 MAX_CHANNELS = 25
-MEDIA_LOG_FILE = "messagepull_media_log.json"
-TEXT_LOG_FILE = "messagepull_text_log.json"
-RANDOM_LOG_FILE = "messagepull_random_log.json"
+DATA_DIR = os.getenv("DATA_DIR", ".")
+MEDIA_LOG_FILE = os.path.join(DATA_DIR, "messagepull_media_log.json")
+TEXT_LOG_FILE = os.path.join(DATA_DIR, "messagepull_text_log.json")
+RANDOM_LOG_FILE = os.path.join(DATA_DIR, "messagepull_random_log.json")
 EXCLUDED_CATEGORY_ID = 1265093508595843193
 EXCLUDED_CHANNEL_IDS = {1398892088984076368}  # starboard
 CONTEXT_TIME_WINDOW = datetime.timedelta(minutes=20)
@@ -121,6 +122,11 @@ class MessagePullCog(commands.Cog):
         else:
             channels = list(source.guild.text_channels)
         
+        requester = getattr(source, "author", None) or getattr(source, "user", None)
+        channels = [
+            ch for ch in channels
+            if ch.permissions_for(requester).read_message_history and ch.permissions_for(requester).view_channel
+        ]
         random.shuffle(channels)
         scanned_channels = 0
         
@@ -160,7 +166,7 @@ class MessagePullCog(commands.Cog):
                     
                     eligible_messages.append((msg, pulled_ids, log_file))
                     
-            except discord.Forbidden:
+            except discord.HTTPException:
                 continue
         
         if not eligible_messages:
@@ -221,6 +227,9 @@ class MessagePullCog(commands.Cog):
         async def callback(self, interaction: discord.Interaction):
             user_choice = self.values[0]
             target_user = None
+            
+            if user_choice != "specific":
+                await interaction.response.defer()
             
             if user_choice == "self":
                 target_user = interaction.user
@@ -315,6 +324,8 @@ class MessagePullCog(commands.Cog):
             
             # If media pull, ask for media type
             media_type = None
+            if not interaction.response.is_done():
+                await interaction.response.defer()
             if self.pull_type == "media":
                 media_select = self.cog.MediaTypeSelect(
                     self.cog, self.pull_type, date_range, months_back, 
@@ -332,73 +343,12 @@ class MessagePullCog(commands.Cog):
                 return
             
             # For non-media pulls, execute directly
-            await interaction.response.defer(thinking=True)
-            
-            # Execute based on command type
+            await self.cog.execute_pull(
+                self.ctx if self.is_prefix else interaction,
+                self.pull_type, date_range, months_back, None, self.target_user
+            )
             if self.is_prefix and self.ctx:
-                # Use the stored user session
-                user_id = self.ctx.author.id
-                if user_id in self.cog.active_sessions:
-                    self.cog.active_sessions[user_id].update({
-                        "date_range": date_range,
-                        "months_back": months_back,
-                        "media_type": None,
-                        "target_user": self.target_user
-                    })
-                
-                # Create a fake interaction for prefix command
-                class PrefixInteraction:
-                    def __init__(self, ctx, cog):
-                        self.guild = ctx.guild
-                        self.followup = self
-                        self.response = self
-                        self.user = ctx.author
-                        self.cog = cog
-                    
-                    async def send(self, content=None, embed=None, view=None, **kwargs):
-                        # For prefix commands, we need to send differently
-                        if embed and view:
-                            return await self.ctx.send(embed=embed, view=view)
-                        elif embed:
-                            return await self.ctx.send(embed=embed)
-                        elif content:
-                            return await self.ctx.send(content)
-                    
-                    async def defer(self, **kwargs):
-                        pass
-                    
-                    async def followup_send(self, content=None, embed=None, view=None, **kwargs):
-                        # For followup messages in prefix mode
-                        if embed and view:
-                            return await self.ctx.send(embed=embed, view=view)
-                        elif embed:
-                            return await self.ctx.send(embed=embed)
-                        elif content:
-                            return await self.ctx.send(content)
-                
-                fake_interaction = PrefixInteraction(self.ctx, self.cog)
-                await self.cog.execute_pull(
-                    fake_interaction, 
-                    self.pull_type, 
-                    date_range, 
-                    months_back, 
-                    None,
-                    self.target_user
-                )
-                
-                # Clean up session
-                if user_id in self.cog.active_sessions:
-                    del self.cog.active_sessions[user_id]
-            else:
-                # Regular slash command
-                await self.cog.execute_pull(
-                    interaction, 
-                    self.pull_type, 
-                    date_range, 
-                    months_back, 
-                    None,
-                    self.target_user
-                )
+                self.cog.active_sessions.pop(self.ctx.author.id, None)
 
     class MediaTypeSelect(discord.ui.Select):
         def __init__(self, cog_instance, pull_type: str, date_range: str, months_back: Optional[int], 
@@ -428,64 +378,13 @@ class MessagePullCog(commands.Cog):
                     self.cog.active_sessions[user_id]["media_type"] = media_type
             
             # Now execute the pull
-            await interaction.response.defer(thinking=True)
-            
-            # Execute based on command type
+            await interaction.response.defer()
+            await self.cog.execute_pull(
+                self.ctx if self.is_prefix else interaction,
+                self.pull_type, self.date_range, self.months_back, media_type, self.target_user
+            )
             if self.is_prefix and self.ctx:
-                # Create a fake interaction for prefix command
-                class PrefixInteraction:
-                    def __init__(self, ctx, cog):
-                        self.guild = ctx.guild
-                        self.followup = self
-                        self.response = self
-                        self.user = ctx.author
-                        self.cog = cog
-                    
-                    async def send(self, content=None, embed=None, view=None, **kwargs):
-                        # For prefix commands, we need to send differently
-                        if embed and view:
-                            return await self.ctx.send(embed=embed, view=view)
-                        elif embed:
-                            return await self.ctx.send(embed=embed)
-                        elif content:
-                            return await self.ctx.send(content)
-                    
-                    async def defer(self, **kwargs):
-                        pass
-                    
-                    async def followup_send(self, content=None, embed=None, view=None, **kwargs):
-                        # For followup messages in prefix mode
-                        if embed and view:
-                            return await self.ctx.send(embed=embed, view=view)
-                        elif embed:
-                            return await self.ctx.send(embed=embed)
-                        elif content:
-                            return await self.ctx.send(content)
-                
-                fake_interaction = PrefixInteraction(self.ctx, self.cog)
-                await self.cog.execute_pull(
-                    fake_interaction, 
-                    self.pull_type, 
-                    self.date_range, 
-                    self.months_back, 
-                    media_type,
-                    self.target_user
-                )
-                
-                # Clean up session
-                user_id = self.ctx.author.id
-                if user_id in self.cog.active_sessions:
-                    del self.cog.active_sessions[user_id]
-            else:
-                # Regular slash command
-                await self.cog.execute_pull(
-                    interaction, 
-                    self.pull_type, 
-                    self.date_range, 
-                    self.months_back, 
-                    media_type,
-                    self.target_user
-                )
+                self.cog.active_sessions.pop(self.ctx.author.id, None)
 
     @app_commands.command(name="messagepull", description="Pull a message from the server based on your preferences.")
     async def messagepull_slash(self, interaction: discord.Interaction):
@@ -519,6 +418,13 @@ class MessagePullCog(commands.Cog):
         if ctx.author.id not in self.active_sessions:
             self.active_sessions[ctx.author.id] = {"message_id": msg.id}
 
+    async def reply(self, target, content=None, **kwargs):
+        """Send to a prefix-command context or a slash interaction."""
+        if isinstance(target, discord.Interaction):
+            await target.followup.send(content, **kwargs)
+        else:
+            await target.send(content, **kwargs)
+
     async def execute_pull(self, interaction: discord.Interaction, pull_type: str, 
                           date_range: str, months_back: Optional[int] = None,
                           media_type: Optional[str] = None,
@@ -530,11 +436,7 @@ class MessagePullCog(commands.Cog):
         )
         
         if not pulled_message:
-            response = "😔 Couldn't find any messages matching your criteria."
-            if hasattr(interaction, 'followup_send'):
-                await interaction.followup_send(response)
-            else:
-                await interaction.send(response)
+            await self.reply(interaction, "😔 Couldn't find any messages matching your criteria.")
             return
         
         # Add to pulled IDs
@@ -578,7 +480,7 @@ class MessagePullCog(commands.Cog):
                 f"**From:** {message.author.mention}\n"
                 f"**Channel:** {message.channel.mention}\n"
                 f"**Date:** {message.created_at.strftime('%Y-%m-%d %H:%M UTC')}\n\n"
-                f"{message.content or '[Media message with no text]'}"
+                f"{(message.content or '[Media message with no text]')[:3500]}"
             ),
             timestamp=message.created_at,
             color=color
@@ -591,12 +493,7 @@ class MessagePullCog(commands.Cog):
             if first_attachment.content_type and "image" in first_attachment.content_type:
                 embed.set_image(url=first_attachment.url)
             elif first_attachment.content_type and "video" in first_attachment.content_type:
-                video_url = first_attachment.url
-                # Send video URL separately
-                if hasattr(interaction_or_ctx, 'followup_send'):
-                    await interaction_or_ctx.followup_send(video_url)
-                else:
-                    await interaction_or_ctx.send(video_url)
+                await self.reply(interaction_or_ctx, first_attachment.url)
         
         # Check for media URLs in content
         elif message.content:
@@ -612,12 +509,7 @@ class MessagePullCog(commands.Cog):
         
         view = JumpToMessageView(url=message_link)
         
-        # Send the embed - FIX: Only send once
-        if hasattr(interaction_or_ctx, 'followup_send'):
-            # Use followup.send() only once
-            await interaction_or_ctx.followup_send(embed=embed, view=view)
-        elif hasattr(interaction_or_ctx, 'send'):
-            await interaction_or_ctx.send(embed=embed, view=view)
+        await self.reply(interaction_or_ctx, embed=embed, view=view)
 
     # Direct prefix commands for quick access (existing functionality)
     @commands.command(name="mediapull")

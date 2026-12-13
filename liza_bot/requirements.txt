@@ -20,3 +20,7 @@ rich==13.7.0
 pendulum==3.0.0
 
 requests==2.31.0
+
+# AI calls (zombie game and murder mystery)
+httpx
+anthropic>=2.20,<3

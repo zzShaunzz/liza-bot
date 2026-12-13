@@ -1,7 +1,7 @@
 import discord
 from discord.ext import commands
 from discord import app_commands
-import re, random, requests, os, json
+import asyncio, re, random, requests, os, json
 from dotenv import load_dotenv
 import logging
 
@@ -74,10 +74,8 @@ class LizaAI(commands.Cog):
         prefixes = self.bot.command_prefix
         if isinstance(prefixes, (list, tuple)):
             if any(message.content.startswith(p) for p in prefixes):
-                await self.bot.process_commands(message)
                 return
         elif isinstance(prefixes, str) and message.content.startswith(prefixes):
-            await self.bot.process_commands(message)
             return
 
         # Handle mentions in the original bot channel
@@ -87,8 +85,6 @@ class LizaAI(commands.Cog):
             if message.mention_everyone or self.bot.user in message.mentions or re.search(r"\bliza\b", message.content, re.IGNORECASE):
                 print("🎯 Liza was mentioned in her channel!")
                 await self.generate_liza_response(message)
-
-        await self.bot.process_commands(message)
 
     async def generate_liza_response(self, message):
         """Generate Liza's response to a message"""
@@ -106,7 +102,6 @@ class LizaAI(commands.Cog):
                 return
 
             api_key = random.choice(api_keys)
-            print(f"🔑 Using API key (first 10 chars): {api_key[:10]}...")
 
             prompt = self.liza_personality(message.content, message.author.display_name)
             print(f"📝 Prompt length: {len(prompt)} chars")
@@ -135,11 +130,11 @@ class LizaAI(commands.Cog):
 
                     print(f"🚀 Sending request to OpenRouter with model: {model_to_try}")
 
-                    response = requests.post(OPENROUTER_URL, headers=headers, json=payload, timeout=30)
+                    response = await asyncio.to_thread(requests.post, OPENROUTER_URL, headers=headers, json=payload, timeout=30)
                     print(f"📡 Response status: {response.status_code}")
 
-                    if response.status_code == 404:
-                        print(f"❌ Model {model_to_try} not found, trying next...")
+                    if response.status_code in (404, 429) or response.status_code >= 500:
+                        print(f"❌ Model {model_to_try} unavailable ({response.status_code}), trying next...")
                         continue
 
                     response.raise_for_status()
@@ -147,9 +142,11 @@ class LizaAI(commands.Cog):
                     data = response.json()
 
                     if "choices" in data and len(data["choices"]) > 0:
-                        liza_reply = data["choices"][0]["message"]["content"].strip()
+                        liza_reply = (data["choices"][0]["message"]["content"] or "").strip()[:2000]
+                        if not liza_reply:
+                            continue
                         print(f"💬 Liza's reply: {liza_reply}")
-                        await message.channel.send(liza_reply)
+                        await message.channel.send(liza_reply, allowed_mentions=discord.AllowedMentions.none())
                         return  # Success, exit the loop
                     else:
                         print(f"❌ No choices in response: {data}")
@@ -235,7 +232,7 @@ class LizaAI(commands.Cog):
                     "max_tokens": 10
                 }
 
-                test_response = requests.post(OPENROUTER_URL, headers=headers, json=test_payload, timeout=10)
+                test_response = await asyncio.to_thread(requests.post, OPENROUTER_URL, headers=headers, json=test_payload, timeout=10)
                 if test_response.status_code == 200:
                     await ctx.send("✅ Liza's juice boxes are working!")
                 else:
@@ -292,9 +289,9 @@ class LizaAI(commands.Cog):
                             "max_tokens": 140
                         }
 
-                        response = requests.post(OPENROUTER_URL, headers=headers, json=payload, timeout=30)
+                        response = await asyncio.to_thread(requests.post, OPENROUTER_URL, headers=headers, json=payload, timeout=30)
 
-                        if response.status_code == 404:
+                        if response.status_code in (404, 429) or response.status_code >= 500:
                             continue  # Try next model
 
                         response.raise_for_status()
@@ -302,8 +299,10 @@ class LizaAI(commands.Cog):
                         data = response.json()
 
                         if "choices" in data and len(data["choices"]) > 0:
-                            liza_reply = data["choices"][0]["message"]["content"].strip()
-                            await ctx.send(liza_reply)
+                            liza_reply = (data["choices"][0]["message"]["content"] or "").strip()[:2000]
+                            if not liza_reply:
+                                continue
+                            await ctx.send(liza_reply, allowed_mentions=discord.AllowedMentions.none())
                             return
 
                     except requests.exceptions.HTTPError as e:

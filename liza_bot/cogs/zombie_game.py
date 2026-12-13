@@ -22,7 +22,9 @@ load_dotenv()
 # --- Game Configuration ---
 ZOMBIE_CHANNEL_ID = int(os.getenv("ZOMBIE_CHANNEL_ID", "0"))
 ZOMBIE_LOG_CHANNEL_ID = int(os.getenv("ZOMBIE_LOG_CHANNEL_ID", "0"))
-MODEL = os.getenv("MODEL")
+MODEL = os.getenv("MODEL", "meta-llama/llama-3.3-70b-instruct:free")
+DATA_DIR = os.getenv("DATA_DIR", ".")
+DB_FILE = os.path.join(DATA_DIR, "zombie_leaderboard.db")
 OPENROUTER_API_KEYS = [key for key in [
     os.getenv("OPENROUTER_API_KEY_1"),
     os.getenv("OPENROUTER_API_KEY_2"),
@@ -200,9 +202,10 @@ class GameState:
         self.round_number = 1
         self.game_speed = 1.0
         self.game_mode = game_mode
-        self.save_file = f"zombie_game_{initiator}.json"
+        self.save_file = os.path.join(DATA_DIR, f"zombie_game_{initiator}.json")
         self.first_message_id = None
         self.death_log = []
+        self.death_rounds = {}
 
     def save(self):
         data = {
@@ -214,25 +217,34 @@ class GameState:
             "last_events": self.last_events,
             "options": self.options,
             "votes": dict(self.votes),
-            "stats": {k: dict(v) for k, v in self.stats.items()},
+            "stats": {
+                k: {"|".join(key) if isinstance(key, tuple) else key: n for key, n in v.items()}
+                for k, v in self.stats.items()
+            },
             "story_seed": self.story_seed,
             "story_context": self.story_context,
             "round_number": self.round_number,
             "game_speed": self.game_speed,
             "game_mode": self.game_mode,
             "first_message_id": self.first_message_id,
-            "death_log": self.death_log
+            "death_log": self.death_log,
+            "death_rounds": self.death_rounds
         }
-        with open(self.save_file, 'w') as f:
+        with open(self.save_file + ".tmp", 'w') as f:
             json.dump(data, f, indent=2)
+        os.replace(self.save_file + ".tmp", self.save_file)
 
     @classmethod
     def load(cls, initiator: int):
-        save_file = f"zombie_game_{initiator}.json"
+        save_file = os.path.join(DATA_DIR, f"zombie_game_{initiator}.json")
         if not os.path.exists(save_file):
             return None
-        with open(save_file, 'r') as f:
-            data = json.load(f)
+        try:
+            with open(save_file, 'r') as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            logger.warning(f"Ignoring unreadable save file {save_file}")
+            return None
         game = cls(data["initiator"], data.get("game_mode", "player"))
         game.round = data["round"]
         game.alive = data["alive"]
@@ -241,13 +253,17 @@ class GameState:
         game.last_events = data["last_events"]
         game.options = data["options"]
         game.votes = data["votes"]
-        game.stats = {k: defaultdict(int, v) for k, v in data["stats"].items()}
+        game.stats = {
+            k: defaultdict(int, {tuple(key.split("|")) if "|" in key else key: n for key, n in v.items()})
+            for k, v in data["stats"].items()
+        }
         game.story_seed = data["story_seed"]
         game.story_context = data["story_context"]
         game.round_number = data["round_number"]
         game.game_speed = data.get("game_speed", 1.0)
         game.first_message_id = data.get("first_message_id")
         game.death_log = data.get("death_log", [])
+        game.death_rounds = data.get("death_rounds", {})
         return game
 
     def delete_save(self):
@@ -256,13 +272,13 @@ class GameState:
 
     def save_to_leaderboard(self, winner=None):
         try:
-            conn = sqlite3.connect('zombie_leaderboard.db')
+            conn = sqlite3.connect(DB_FILE)
             c = conn.cursor()
             c.execute("INSERT INTO games (initiator, winner) VALUES (?, ?)", (self.initiator, winner))
             game_id = c.lastrowid
             for char in CHARACTERS:
                 survived = char in self.alive
-                death_round = self.round if not survived else None
+                death_round = None if survived else self.death_rounds.get(char, self.round)
                 c.execute('''INSERT INTO character_stats
                             (character_name, game_id, death_round, survived)
                             VALUES (?, ?, ?, ?)''',
@@ -287,7 +303,7 @@ class GameState:
 
 # --- Database Setup ---
 def init_db():
-    conn = sqlite3.connect('zombie_leaderboard.db')
+    conn = sqlite3.connect(DB_FILE)
     c = conn.cursor()
     c.execute('''CREATE TABLE IF NOT EXISTS games
                  (id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -333,7 +349,7 @@ async def send_openrouter_request(payload):
                 return response.json()
         except httpx.HTTPStatusError as e:
             tried_keys.add(key)
-            if e.response.status_code in [401, 429]:
+            if e.response.status_code in [401, 402, 429]:
                 logger.warning(f"Key failed with status {e.response.status_code}, trying next...")
                 continue
             raise
@@ -531,6 +547,9 @@ class ZombieGame(commands.Cog):
             new_btn = discord.ui.Button(label="New Game", style=discord.ButtonStyle.red)
             async def continue_callback(interaction):
                 global active_game, current_speed
+                if is_active():
+                    await interaction.response.send_message("⚠️ A zombie game is already running.", ephemeral=True)
+                    return
                 active_game = existing_game
                 current_speed = active_game.game_speed
                 await interaction.response.edit_message(content="🔄 Continuing previous game...", view=None)
@@ -570,6 +589,9 @@ class ZombieGame(commands.Cog):
         speed_3x = discord.ui.Button(label="3.0x (Extreme)", style=discord.ButtonStyle.danger)
         async def speed_1x_callback(interaction):
             global current_speed, active_game, game_counter
+            if is_active():
+                await interaction.response.send_message("⚠️ A zombie game is already running.", ephemeral=True)
+                return
             current_speed = 1.0
             game_counter += 1
             await interaction.response.edit_message(content="⚡ Game speed set to 1.0x (Normal). Starting game...", view=None)
@@ -584,6 +606,9 @@ class ZombieGame(commands.Cog):
             await self.run_round(interaction.channel)
         async def speed_15x_callback(interaction):
             global current_speed, active_game, game_counter
+            if is_active():
+                await interaction.response.send_message("⚠️ A zombie game is already running.", ephemeral=True)
+                return
             current_speed = 1.5
             game_counter += 1
             await interaction.response.edit_message(content="⚡ Game speed set to 1.5x (Fast). Starting game...", view=None)
@@ -598,6 +623,9 @@ class ZombieGame(commands.Cog):
             await self.run_round(interaction.channel)
         async def speed_2x_callback(interaction):
             global current_speed, active_game, game_counter
+            if is_active():
+                await interaction.response.send_message("⚠️ A zombie game is already running.", ephemeral=True)
+                return
             current_speed = 2.0
             game_counter += 1
             await interaction.response.edit_message(content="⚡ Game speed set to 2.0x (Very Fast). Starting game...", view=None)
@@ -612,6 +640,9 @@ class ZombieGame(commands.Cog):
             await self.run_round(interaction.channel)
         async def speed_3x_callback(interaction):
             global current_speed, active_game, game_counter
+            if is_active():
+                await interaction.response.send_message("⚠️ A zombie game is already running.", ephemeral=True)
+                return
             current_speed = 3.0
             game_counter += 1
             await interaction.response.edit_message(content="⚡ Game speed set to 3.0x (Extreme). Starting game...", view=None)
@@ -646,11 +677,19 @@ class ZombieGame(commands.Cog):
         if not is_active():
             await interaction.response.send_message("⚠️ No active zombie game to end.", ephemeral=True)
             return
-        await interaction.response.send_message("🛑 Manually ending the zombie game...")
-        active_game.terminated = True
         g = active_game
-        await self.end_summary(interaction.channel)
-        end_game()
+        if getattr(g, "ending", False):
+            await interaction.response.send_message("⚠️ The game is already ending.", ephemeral=True)
+            return
+        g.ending = True
+        await interaction.response.send_message("🛑 Manually ending the zombie game...")
+        task = getattr(g, "task", None)
+        if task and not task.done():
+            task.cancel()
+        try:
+            await self.end_summary(interaction.channel)
+        finally:
+            end_game()
 
     @app_commands.command(name="speed", description="Adjust game speed")
     @app_commands.describe(speed="Game speed multiplier (1.0, 1.5, 2.0, or 3.0)")
@@ -691,6 +730,18 @@ class ZombieGame(commands.Cog):
         await interaction.followup.send(embed=embed)
 
     async def run_round(self, channel: discord.TextChannel):
+        game = active_game
+        if game:
+            game.task = asyncio.current_task()
+        try:
+            await self._play_round(channel)
+        except Exception:
+            logger.exception("Zombie round crashed")
+            if game is active_game:
+                end_game()
+                await channel.send("⚠️ Something went wrong, so the zombie game has ended.")
+
+    async def _play_round(self, channel: discord.TextChannel):
         global active_game
         if not active_game or active_game.terminated:
             await channel.send("🛑 Game has been terminated.")
@@ -825,22 +876,21 @@ class ZombieGame(commands.Cog):
             await choices_msg.add_reaction("2️⃣")
             countdown_duration = int(20 / current_speed)
             countdown_msg = await channel.send(f"⏳ Voting ends in {countdown_duration} seconds...")
-            start_time = datetime.utcnow()
-            last_vote_time = start_time
-            votes_cast = set()
+            last_vote_time = datetime.utcnow()
+            last_votes = {"1️⃣": 0, "2️⃣": 0}
             early_termination = False
             for i in range(countdown_duration, 0, -1):
                 if active_game and active_game.terminated:
                     return
                 try:
                     choices_msg = await channel.fetch_message(choices_msg.id)
-                    votes = await tally_votes(choices_msg, votes_cast)
+                    votes = await tally_votes(choices_msg)
                     current_time = datetime.utcnow()
-                    if (votes["1️⃣"] > 0 or votes["2️⃣"] > 0) and (current_time - last_vote_time).total_seconds() >= 5:
+                    if votes != last_votes:
+                        last_votes, last_vote_time = votes, current_time
+                    elif sum(votes.values()) and (current_time - last_vote_time).total_seconds() >= 5:
                         early_termination = True
                         break
-                    if votes["1️⃣"] + votes["2️⃣"] > 0:
-                        last_vote_time = current_time
                 except Exception as e:
                     logger.warning(f"Error fetching votes: {e}")
                 try:
@@ -850,7 +900,7 @@ class ZombieGame(commands.Cog):
                 await asyncio.sleep(1)
             try:
                 choices_msg = await channel.fetch_message(choices_msg.id)
-                votes = await tally_votes(choices_msg, votes_cast)
+                votes = await tally_votes(choices_msg)
                 if early_termination:
                     await countdown_msg.edit(content="✅ Voting completed early (5 seconds without new votes)")
                 else:
@@ -906,7 +956,7 @@ class ZombieGame(commands.Cog):
                     death_names = [name.strip() for name in deaths_text.split(",")]
                     for death_name in death_names:
                         for char_name in g.alive[:]:
-                            if char_name.lower() == death_name.lower():
+                            if death_name.strip(" .*").lower() in (char_name.lower(), char_name.split()[0].lower()):
                                 if char_name not in g.dead:
                                     g.alive.remove(char_name)
                                     g.dead.append(char_name)
@@ -915,6 +965,7 @@ class ZombieGame(commands.Cog):
                                     # Log death with brief description
                                     death_desc = next((bullet for bullet in outcome_bullets if char_name.lower() in bullet.lower()), "Died in the struggle")
                                     g.death_log.append((char_name, death_desc))
+                                    g.death_rounds[char_name] = g.round
         # --- Ensure at least one death per round ---
         if not new_deaths and len(g.alive) > 1:
             victim = random.choice(g.alive)
@@ -924,6 +975,7 @@ class ZombieGame(commands.Cog):
             logger.info(f"☠️ {victim} forcibly killed to ensure death per round.")
             death_desc = f"Was overwhelmed and died in Round {g.round_number}"
             g.death_log.append((victim, death_desc))
+            g.death_rounds[victim] = g.round
             outcome_bullets.append(f"• {bold_name(victim)} is overwhelmed and **dies**.")
         # --- Phase 8: Survivors ---
         formatted_survivors = []
@@ -964,11 +1016,11 @@ class ZombieGame(commands.Cog):
             end_game()
             return
         g.round_number += 1
-        await self.run_round(channel)
+        await self._play_round(channel)
 
     async def end_summary(self, channel: discord.TextChannel):
         g = active_game
-        if not g or g.terminated:
+        if not g:
             return
         await channel.send("━━━━━━━━━━━━━━\n📜 **Game Summary**\n━━━━━━━━━━━━━━")
         valid_deaths = [name for name in g.dead if name and name.lower() != "none"]
@@ -1077,7 +1129,7 @@ class ZombieGame(commands.Cog):
         for i, (name, death_desc) in enumerate(g.death_log):
             field_name = f"Death #{i+1}"
             emoji_name = CHARACTER_INFO.get(name, {}).get("emoji", "")
-            field_value = f"{bold_name(name)} :{emoji_name}:\n{death_desc}"
+            field_value = f"{bold_name(name)} :{emoji_name}:\n{death_desc}"[:1024]
             current_embed.add_field(name=field_name, value=field_value, inline=False)
 
             if len(current_embed.fields) >= 5:  # Max 5 deaths per embed
@@ -1108,7 +1160,6 @@ async def generate_scene(g):
     ])
     if not raw_scene or "[ERROR:" in raw_scene:
         return raw_scene
-    auto_track_deaths(raw_scene, g)
     auto_track_relationships(raw_scene, g)
     return raw_scene
 
@@ -1207,35 +1258,18 @@ async def generate_full_recap(g):
         return raw_recap
     return raw_recap
 
-def auto_track_deaths(raw_scene: str, g):
-    if not raw_scene or "[ERROR:" in raw_scene or not active_game:
-        return
-    bullets = raw_scene.split("•")[1:]
-    for bullet in bullets:
-        cleaned = bullet.strip().lower()
-        for name in g.alive[:]:
-            if re.search(rf"\b{name.lower()}\b", cleaned):
-                if any(phrase in cleaned for phrase in [
-                    "vanish", "dragged under", "pulled beneath", "final breath", "crushed", "dissolved",
-                    "slumps", "sinks", "submerged", "yanked", "gone", "lost", "devoured", "bitten", "torn",
-                    "dies", "killed", "death", "dead", "perish", "succumb"
-                ]) or cleaned.endswith(("slumps.", "vanishes.", "is gone.", "is lost.", "is dragged under.", "is crushed.", "dies.")):
-                    if name not in g.dead:
-                        g.dead.append(name)
-                        g.alive.remove(name)
-                        print(f"☠️ {name} marked dead based on bullet: {bullet.strip()}")
-
 def auto_track_stats(text: str, g):
     if not text or "[ERROR:" in text or not active_game:
         return
     for name in CHARACTER_INFO:
-        if re.search(rf"{name}.*(help|assist|protect|save|heal|aid|support)", text, re.IGNORECASE):
+        first = name.split()[0]
+        if re.search(rf"{first}.*(help|assist|protect|save|heal|aid|support)", text, re.IGNORECASE):
             g.stats["helped"][name] += 1
-        if re.search(rf"{name}.*(improvise|solve|navigate|strategize|craft|build|repair|scavenge|plan)", text, re.IGNORECASE):
+        if re.search(rf"{first}.*(improvise|solve|navigate|strategize|craft|build|repair|scavenge|plan)", text, re.IGNORECASE):
             g.stats["resourceful"][name] += 1
-        if re.search(rf"{name}.*(betray|attack|abandon|sabotage|threaten|steal|harm|endanger)", text, re.IGNORECASE):
+        if re.search(rf"{first}.*(betray|attack|abandon|sabotage|threaten|steal|harm|endanger)", text, re.IGNORECASE):
             g.stats["sinister"][name] += 1
-        if re.search(rf"{name}.*(grace|sacrifice|honor|calm|composure|dignity|bravery|courage)", text, re.IGNORECASE):
+        if re.search(rf"{first}.*(grace|sacrifice|honor|calm|composure|dignity|bravery|courage)", text, re.IGNORECASE):
             g.stats["dignified"][name] += 1
 
 def auto_track_relationships(text: str, g):
@@ -1245,14 +1279,15 @@ def auto_track_relationships(text: str, g):
         for name2 in g.alive:
             if name1 == name2:
                 continue
-            if re.search(rf"{name1}.*(share|nod|exchange|trust|help|protect|comfort|support).+{name2}", text, re.IGNORECASE):
+            first1, first2 = name1.split()[0], name2.split()[0]
+            if re.search(rf"{first1}.*(share|nod|exchange|trust|help|protect|comfort|support).+{first2}", text, re.IGNORECASE):
                 g.stats["bonds"][(name1, name2)] += 1
-            if re.search(rf"{name1}.*(argue|fight|oppose|resent|blame|distrust|confront|attack).+{name2}", text, re.IGNORECASE):
+            if re.search(rf"{first1}.*(argue|fight|oppose|resent|blame|distrust|confront|attack).+{first2}", text, re.IGNORECASE):
                 g.stats["conflicts"][(name1, name2)] += 1
 
 def get_leaderboard_stats():
     try:
-        conn = sqlite3.connect('zombie_leaderboard.db')
+        conn = sqlite3.connect(DB_FILE)
         c = conn.cursor()
         c.execute('''SELECT character_name, COUNT(*) as wins
                     FROM character_stats
@@ -1303,7 +1338,11 @@ async def start_game_async(user_id: int, game_mode: str = "player", resume=False
     active_game = GameState(user_id, game_mode)
     current_speed = speed
     active_game.game_speed = speed
-    active_game.story_seed = await generate_unique_setting()
+    setting = await generate_unique_setting()
+    if not setting or "[ERROR:" in setting:
+        end_game()
+        return False
+    active_game.story_seed = setting
     active_game.story_context = f"Setting: {active_game.story_seed}\n"
     return True
 
@@ -1326,7 +1365,8 @@ async def stream_bullets_in_message(channel: discord.TextChannel, bullets: list,
     except Exception as e:
         logger.warning(f"Initial message failed: {e}")
         content = "\n".join(bullets)
-        await channel.send(content)
+        for start in range(0, len(content), 2000):
+            await channel.send(content[start:start + 2000])
         return
     content = ""
     for i, bullet in enumerate(bullets):
@@ -1342,7 +1382,8 @@ async def stream_bullets_in_message(channel: discord.TextChannel, bullets: list,
             logger.warning(f"Edit failed during bullet stream: {cleaned} — {e}")
             remaining = bullets[i:]
             if remaining:
-                await channel.send("\n".join(remaining))
+                for line in remaining:
+                    await channel.send(line[:2000])
             return
         await asyncio.sleep(delay)
 
@@ -1362,15 +1403,16 @@ async def countdown_message(message: discord.Message, seconds: int, prefix: str 
         except Exception as e:
             logger.warning(f"Final edit failed: {e}")
 
-async def tally_votes(message, votes_cast):
+async def tally_votes(message):
+    """One vote per person; reacting to both options does not count twice."""
     votes = {"1️⃣": 0, "2️⃣": 0}
+    voted = set()
     for reaction in message.reactions:
         if reaction.emoji in votes:
-            users = [user async for user in reaction.users()]
-            for user in users:
-                if not user.bot and user.id not in votes_cast:
+            async for user in reaction.users():
+                if not user.bot and user.id not in voted:
                     votes[reaction.emoji] += 1
-                    votes_cast.add(user.id)
+                    voted.add(user.id)
     return votes
 
 # --- Cog Setup ---
