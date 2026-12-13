@@ -9,12 +9,14 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from cogs.openrouter import AIError, chat
+
 from .cast import EMOJI
 from .game import LINE_DELAY, Game
 from .history import LogView, clear_old_games, delete_all, outcome
-from .lock import NOTICE, ChatLock, recover
+from .lock import ChatLock, recover
 from .scores import Scores
-from .story import Story
+from .story import SYSTEM, Story
 from .styles import Styles
 
 log = logging.getLogger("murdermystery")
@@ -27,6 +29,8 @@ MIN_DISCUSS_SECONDS = 8    # a skipped discussion never ends sooner than this
 DISCUSS_GRACE = 3          # after everyone has pressed skip, wait this long in case someone new starts talking
 # True: only the person who started a game, or a moderator (Manage Messages), can /stopmm.
 RESTRICT_STOP = True
+TEST_PROMPT = ("Write a 6-line chat between Jill and Kate about snacks. "
+               "Format exactly, one per line, nothing else:\nName: what they say")
 
 
 class VoteView(discord.ui.View):
@@ -375,6 +379,7 @@ class MurderMystery(commands.Cog):
                 await self.reopen_if_stuck(channel)
         except Exception:
             log.exception("Could not check the chat lock")
+            return                  # keep the lock message: it's needed to try again
         try:
             if not self.running():
                 removed = await clear_old_games(channel, self.bot.user, self.scores)
@@ -388,14 +393,10 @@ class MurderMystery(commands.Cog):
 
     async def reopen_if_stuck(self, channel):
         """If the bot died during a game, the channel may still be locked. Open it again."""
-        if await recover(channel):
+        if await recover(channel, self.bot.user):
             log.info("Chat lock from an interrupted game was removed")
-            return
-        async for message in channel.history(limit=200):
-            if message.author.id == self.bot.user.id and message.content.startswith(NOTICE):
-                await recover(channel, force=True)
-                log.info("Chat lock from an interrupted game was cleared")
-                return
+            return True
+        return False
 
     @commands.Cog.listener()
     async def on_message(self, message):
@@ -427,9 +428,12 @@ class MurderMystery(commands.Cog):
         io = ChannelIO(channel, self.starter)
         self.io = io
         try:
-            if await io.lock.engage():
-                await io.say(f"{NOTICE} You can talk during the short discussion before each vote.")
-            else:
+            try:
+                await self.reopen_if_stuck(channel)     # never save a leftover lock as "normal"
+            except discord.HTTPException as e:
+                log.warning("Could not clear an old chat lock: %s", e)
+                io.lock.failed = True
+            if not await io.lock.engage():
                 await io.say("⚠️ I couldn't lock this channel (I need **Manage Permissions** here), "
                              "so please keep chat quiet while the game runs.")
             game = Game(io, self.story, styles=self.chat_styles(channel.guild))
@@ -450,7 +454,8 @@ class MurderMystery(commands.Cog):
             self.io = None
             io.close()
             try:
-                await io.lock.finish()          # chat opens again, whatever way the game ended
+                # chat opens again, whatever way the game ended; a second stop can't interrupt it
+                await asyncio.shield(io.lock.finish())
             except Exception:
                 log.exception("Could not reopen chat")
             self.in_background(self.tidy(io, opening))
@@ -499,6 +504,9 @@ class MurderMystery(commands.Cog):
                 "Only the person who started the game or a moderator can stop it.", ephemeral=True
             )
             return
+        if self.task.cancelling():
+            await interaction.response.send_message("The game is already stopping.", ephemeral=True)
+            return
         self.task.cancel()
         await interaction.response.send_message("🛑 The game has been stopped. No points were counted.")
 
@@ -543,11 +551,36 @@ class MurderMystery(commands.Cog):
             await ctx.send("I can't find the game channel.")
             return
         try:
-            await recover(channel, force=True)
+            restored = await self.reopen_if_stuck(channel)
         except discord.HTTPException as e:
             await ctx.send(f"❌ I couldn't change the channel's permissions: `{e}`")
             return
-        await ctx.send("🔓 Chat in the game channel is open again. If a role that normally talks there still can't, check that role's permissions for the channel.")
+        if restored:
+            await ctx.send("🔓 The channel's chat settings are back to how they were before the game.")
+        else:
+            await ctx.send("I have no saved settings to restore, so I left the channel alone. If people can't "
+                           "talk there, turn **Send Messages** back on in the channel's permissions.")
+
+    @commands.command(name="mmtest")
+    @commands.has_permissions(manage_messages=True)
+    async def mmtest(self, ctx):
+        """Check whether the AI can write game dialogue right now."""
+        await ctx.send("🧪 Asking the AI for a test conversation...")
+        started = time.monotonic()
+        try:
+            if self.story.client is None:
+                text = await chat([{"role": "system", "content": SYSTEM},
+                                   {"role": "user", "content": TEST_PROMPT}],
+                                  timeout=30.0, deadline=60.0, max_tokens=2500)
+            else:
+                text = await self.story._ask(TEST_PROMPT)
+        except AIError as e:
+            reasons = "\n".join(e.tried) or str(e)
+            await ctx.send(f"❌ No AI dialogue, so games would use the backup lines.\n```{reasons[:1700]}```")
+            return
+        count = len(self.story.parse(text, ["Jill", "Kate"]))
+        verdict = "✅ AI dialogue works" if count >= 4 else "⚠️ The AI answered, but not in a usable format"
+        await ctx.send(f"{verdict}: {count} lines in {time.monotonic() - started:.0f}s.")
 
     @commands.command(name="mmrelearn")
     @commands.has_permissions(manage_messages=True)

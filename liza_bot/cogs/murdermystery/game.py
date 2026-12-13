@@ -9,7 +9,7 @@ from .cast import FEATURES, NAMES
 
 # ---- Settings you can change ----------------------------------------------
 VOTE_SECONDS = 40      # how long players have to vote each round
-DISCUSS_SECONDS = 20   # members can chat for this long before each vote (they can skip it)
+DISCUSS_SECONDS = 30   # members can chat for this long before each vote (they can skip it)
 LINE_DELAY = 4.0       # general pause; each dialogue line waits up to half of this (higher = slower)
 FINAL_ALIVE = 2        # murderer wins when only this many characters are left
 INTRO_DELAY = 4.0      # seconds to read each intro message; longer messages wait a little extra
@@ -156,7 +156,8 @@ class Game:
             "(shock, grief, denial, nervous jokes, blame).",
         ]
         if clue:
-            parts.append(f"After that, talk about the new clue: {plain(clue)}")
+            parts.append(f"Someone brings up the new clue once: {plain(clue)}. The rest is about where "
+                         "people were, how they are acting and who is covering for whom.")
         parts += [
             "Every line must directly answer or push back on the line right before it. "
             "No one changes the subject.",
@@ -188,16 +189,20 @@ class Game:
         await self.io.dialogue(lines)
         await self.pause(LINE_DELAY)
 
-    async def talk(self, setting, accusing, extra="", follow_on=True, event=None):
-        lines = await self.write_talk(setting, accusing, extra, follow_on, event)
-        await self.show_talk(accusing, lines)
-
     # ---- main loop ----
     async def run(self):
         """Play to the end. Returns True if players caught the murderer."""
         setting = await self.story.intro()
+        # The first conversation is written while the intro is being read, so there's less waiting.
+        self.pending = asyncio.create_task(self.write_talk(setting, False))
+        try:
+            return await self._play(setting)
+        finally:
+            self.pending.cancel()
+
+    async def _play(self, setting):
         # The intro arrives in short pieces, with a pause after each so it can be read.
-        header = "# 🔪 Murder Mystery"
+        header = f"{DIVIDER}\n# 🔪 Murder Mystery"
         reveal = getattr(self.io, "reveal", None)
         if reveal:                                   # shown a sentence at a time, so it reads at a natural pace
             await reveal(header, setting, self.pause)
@@ -205,7 +210,7 @@ class Game:
             await self.io.say(f"{header}\n{setting}")
         await self.pause(INTRO_DELAY - 1)
         await self.io.say(
-            "### 📖 How to play\n"
+            f"{DIVIDER}\n### 📖 How to play\n"
             "🔪 One cousin is secretly the murderer\n"
             "🔎 Each murder leaves a clue. Match it to people's items\n"
             "⚠️ **One of the first four clues is planted and false**\n"
@@ -216,13 +221,12 @@ class Game:
         if join:                                     # a button so the vote knows who is playing
             await join()
         await self.pause(INTRO_DELAY + 2)
-        await self.io.say("### 🧾 The suspects\n" + self.roster())
+        await self.io.say(f"{DIVIDER}\n### 🧾 The suspects\n" + self.roster())
         await self.pause(INTRO_DELAY + 2)
-        extra, event = "", None
         for number in itertools.count(1):
             await self.pause(LINE_DELAY)
             await self.io.say(f"{DIVIDER}\n## 🕯️ Round {number}\n{DIVIDER}")
-            await self.talk(setting, accusing=bool(self.dead), extra=extra, event=event)
+            await self.show_talk(bool(self.dead), await self.pending)
 
             victim = self.rng.choice([n for n in self.alive if n != self.murderer])
             story = await self.story.murder(victim, setting)
@@ -292,6 +296,9 @@ class Game:
                          "The first two lines should react to the stalemate. Every line must "
                          "directly answer the line before it.")
                 await self.io.say(f"### 🗳️ Votes\n{tally}\n\nNo majority. Everyone stays... for now.")
+            # Start on the next round's conversation right away.
+            self.pending = asyncio.create_task(
+                self.write_talk(setting, True, extra=extra, event=event))
 
         await self.io.final(
             f"{DIVIDER}\n## 🩸 The murderer wins\nOnly {len(self.alive)} remain. It was "

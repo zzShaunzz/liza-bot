@@ -51,13 +51,14 @@ async def clear_old_games(channel, me, scores, limit=3000):
     story, game = [], []
     for message in old:
         text = message.content
-        if text.startswith("# 🔪 Murder Mystery"):
+        first = text.lstrip("━\u200b\n")        # the title may sit under a divider
+        if first.startswith("# 🔪 Murder Mystery"):
             game = []
         game.append(text.lstrip("​\n"))
         if is_story(text):
             story.append(message)
         # a finished game ends with a verdict; keep it in the log once
-        if ("Case closed!" in text or "## 🩸 The murderer wins" in text) and game[0].startswith("# 🔪"):
+        if ("Case closed!" in text or "## 🩸 The murderer wins" in text) and game[0].lstrip("━\n").startswith("# 🔪"):
             scores.save_log(channel.guild.id, outcome(text), game, when=message.created_at.timestamp())
             game = []
     return await delete_all(story)
