@@ -98,7 +98,7 @@ class Story:
         ])
         return (text or f"{victim} {how}. The room goes very, very quiet.")[:900]
 
-    async def discussion(self, speakers, context, suspects_by_speaker=None, event=None):
+    async def discussion(self, speakers, context, suspects_by_speaker=None, event=None, facts=None):
         """Return a back-and-forth conversation as [(name, line)].
 
         suspects_by_speaker is None before the first murder.
@@ -111,7 +111,9 @@ class Story:
             if suspects_by_speaker is None else
             "They argue about who did it. Someone makes a point or accusation, that person answers it, "
             "others take sides, push back or change their minds. Siblings stick up for or rat out each other. "
-            "Mention a clue or belonging only when it fits what was just said; never list the clues."
+            "Argue about the real evidence: say who has which item, and what a clue does or does not prove. "
+            "Someone should be convinced by a point, change their mind, or point at a new suspect because of what was said. "
+            "Never list all the clues at once."
         )
         text = await self._ask(
             f"{context}\n\n{task}\nWrite ONE connected conversation of {count} lines between: "
@@ -131,10 +133,10 @@ class Story:
                 lines.append((name, said[:220]))
         if len(lines) >= 4:
             return lines[:count + 2]
-        return self._scripted(speakers, suspects_by_speaker, event)
+        return self._scripted(speakers, suspects_by_speaker, event, facts)
 
     @staticmethod
-    def _scripted(speakers, suspects, event=None):
+    def _scripted(speakers, suspects, event=None, facts=None):
         """Backup conversation, built from small exchanges.
 
         Every line answers the one right before it, and a name is only used for the person
@@ -166,18 +168,51 @@ class Story:
                 add(pool.pop(), random.choice(AGREE), p=lines[-1][0])
             return lines
 
-        # After a murder: accusation, answer, someone weighs in, repeat.
+        # After a murder: accusation, answer, someone weighs in, repeat. Uses the real clue when it knows it.
+        clue = (facts or {}).get("clue")
+        total = (facts or {}).get("total", 0)
+        people = (facts or {}).get("people", {})
+
+        def has(name):
+            return bool(clue) and people.get(name, {}).get("has_clue", False)
+
         while pool:
             accuser = pool.pop()
             target = (suspects or {}).get(accuser)
             if target not in speakers or target == accuser:
                 target = random.choice([n for n in speakers if n != accuser])
-            opener = random.choice(ACCUSE_NEXT if lines else ACCUSE_FIRST)
-            add(accuser, opener, t=target)
-            add(target, random.choice(DEFEND), a=accuser)       # the accused answers the accuser
+            if has(target):
+                opener = random.choice(ACCUSE_CLUE)
+            elif total >= 2 and people.get(target, {}).get("hits") == total:
+                opener = random.choice(ACCUSE_ALL)
+            else:
+                opener = random.choice(ACCUSE_NEXT if lines else ACCUSE_FIRST)
+            add(accuser, opener, t=target, c=clue)
+
+            holders = [n for n in speakers if has(n) and n not in (accuser, target)]
+            other = random.choice(holders) if holders else None
+            if has(target):
+                reply = random.choice(DEFEND_SHARED if other else DEFEND_COMMON)
+            elif clue and total:
+                reply = random.choice(DEFEND_MISS)
+            else:
+                reply = random.choice(DEFEND)
+            add(target, reply, a=accuser, c=clue, o=other)       # the accused answers the accuser
             if target in pool:
                 pool.remove(target)
-            if pool:                                            # a third person answers the accused
+
+            if not pool:
+                continue
+            if clue and total and not has(target):
+                # They don't have it, so the accuser asks who does and a third person answers.
+                add(accuser, random.choice(ASK_WHO), t=target, c=clue)
+                if other:
+                    add(pool.pop(), random.choice(ANSWER_HOLDER), a=accuser, o=other)
+                else:
+                    add(pool.pop(), random.choice(ANSWER_NONE), a=accuser)
+            elif has(target):
+                add(pool.pop(), random.choice(SIDE_CLUE), p=target, c=clue)
+            else:
                 add(pool.pop(), random.choice(SIDE), p=target)
         return lines
 
@@ -249,6 +284,47 @@ ACCUSE_NEXT = [
     "Different theory: {t} had the time and the chance.",
     "{t} still hasn't explained anything. Doesn't that bother anyone?",
     "Wait, {t} is being weirdly calm about all this. Anyone else notice?",
+]
+
+# Used when the newest clue is known. {c} is what the clue says, e.g. "blue hoodie".
+ACCUSE_CLUE = [
+    'The newest clue says "{c}", and {t} has exactly that.',
+    '"{c}" is on the clue. {t}, isn\'t that yours?',
+    "{t}, that clue says \"{c}\". Funny, that's your stuff.",
+    'Look at the clue: "{c}". {t} has it. Just saying.',
+]
+ACCUSE_ALL = [
+    "{t} matches every clue we have so far. Every single one.",
+    "Put the clues next to {t}'s stuff. They all line up.",
+]
+DEFEND_COMMON = [
+    '"{c}" is pretty common, {a}. That\'s not proof.',
+    'So I have "{c}", {a}. That doesn\'t make me the murderer.',
+]
+DEFEND_SHARED = [
+    'So does {o}, {a}. "{c}" doesn\'t prove anything.',
+    '{o} has "{c}" too, {a}. Why am I the only one you\'re looking at?',
+]
+DEFEND_MISS = [
+    'Check again, {a}. I don\'t have "{c}" at all.',
+    '"{c}"? Not mine, {a}. Look at my stuff.',
+    'That clue doesn\'t fit me, {a}. I don\'t have "{c}".',
+]
+ASK_WHO = [
+    'Okay, {t}. Then who does have "{c}"?',
+    'Fine, {t}. So who has "{c}" instead?',
+]
+ANSWER_HOLDER = [
+    "I think {o} does, {a}. Check their stuff.",
+    "{o} has it, {a}. Look at their things.",
+]
+ANSWER_NONE = [
+    "Nobody I can see, {a}. Maybe that clue is the planted one.",
+    "No one, {a}. Either that clue is wrong or someone is hiding something.",
+]
+SIDE_CLUE = [
+    '{p} still has "{c}", though. That\'s hard to ignore.',
+    'I\'d feel better if {p} didn\'t have "{c}", honestly.',
 ]
 
 # {a} is the person who just accused them.

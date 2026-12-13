@@ -11,6 +11,7 @@ from .cast import FEATURES, NAMES
 VOTE_SECONDS = 40      # how long players have to vote each round
 LINE_DELAY = 4.0       # general pause; each dialogue line waits up to half of this (higher = slower)
 FINAL_ALIVE = 2        # murderer wins when only this many characters are left
+INTRO_DELAY = 7.0      # seconds to read each intro message; longer messages wait a little extra
 DIVIDER = "━━━━━━━━━━━━━━━━━━━━━━"   # line drawn between rounds and before the verdict
 # ----------------------------------------------------------------------------
 
@@ -61,6 +62,7 @@ class Game:
         self.clue_order = self.rng.sample(keys, len(keys))
         self.planted = self.rng.choice(keys)  # this clue lies, until forensics catches it
         self.exposed = False
+        self.newest = None                   # (feature, label) of the clue revealed last
         self.last_talk = []                  # so the next conversation can follow on
         self.clues = []                      # revealed clue sentences
         self.revealed = {}                   # feature -> option index
@@ -87,6 +89,7 @@ class Game:
                     choice = 1 - choice
                 self.revealed[key] = choice
                 icon, label = FEATURES[key]["options"][choice]
+                self.newest = (key, label)
                 clue = f"{icon} " + fix_articles(FEATURES[key]["clue"].format(label))
                 self.clues.append(clue)
                 return clue
@@ -98,11 +101,23 @@ class Game:
             where = self.clue_order.index(self.planted)
             self.clues[where] = f"~~{self.clues[where]}~~ (planted)"
             options = FEATURES[self.planted]["options"]
+            self.newest = (self.planted, options[real][1])
             clue = (f"🕵️ Forensics: the **{options[fake][1]}** clue was planted! "
                     f"The murderer really has {options[real][0]} **{options[real][1]}**.")
             self.clues.append(clue)
             return clue
         return None
+
+    def facts(self):
+        """What the cousins could actually point at: the newest clue and who matches it."""
+        if not self.newest:
+            return None
+        key, label = self.newest
+        people = {}
+        for name in self.alive:
+            hits = sum(self.profile[name][k] == v for k, v in self.revealed.items())
+            people[name] = {"hits": hits, "has_clue": self.profile[name][key] == self.revealed[key]}
+        return {"clue": label, "total": len(self.revealed), "people": people}
 
     def roster(self):
         key = "\n".join(
@@ -156,7 +171,8 @@ class Game:
             said = "\n".join(f"{n}: {line}" for n, line in self.last_talk[-5:])
             extra = f"{extra}\nWhat was said before this:\n{said}"
         return await self.story.discussion(
-            list(self.alive), self.context(setting, extra), suspects, event
+            list(self.alive), self.context(setting, extra), suspects, event,
+            self.facts() if accusing else None,
         )
 
     async def show_talk(self, accusing, lines):
@@ -174,16 +190,20 @@ class Game:
     async def run(self):
         """Play to the end. Returns True if players caught the murderer."""
         setting = await self.story.intro()
+        # The intro arrives in short pieces, with a pause after each so it can be read.
         await self.io.say(f"# 🔪 Murder Mystery\n{setting}")
+        await self.pause(INTRO_DELAY + 3)
         await self.io.say(
             "### 📖 How to play\n"
             "🔪 One cousin is secretly the murderer\n"
             "🔎 Each murder leaves a clue. Match it to people's items\n"
             "⚠️ **One of the first four clues is planted and false**\n"
             "🗳️ More than half the votes sends someone out\n"
-            "⭐ Every correct vote earns you a point\n"
-            "### 🧾 The suspects\n" + self.roster()
+            "⭐ Every correct vote earns you a point"
         )
+        await self.pause(INTRO_DELAY + 5)
+        await self.io.say("### 🧾 The suspects\n" + self.roster())
+        await self.pause(INTRO_DELAY + 5)
         extra, event = "", None
         for number in itertools.count(1):
             await self.pause(LINE_DELAY)
@@ -197,7 +217,7 @@ class Game:
             clue = self.next_clue()
             found = f"🔎 **Clue:** {clue}" if clue else "🔎 The murderer left nothing new behind."
             await self.io.say(f"### 🌑 The lights go out...\n*{' '.join(story.split())}*\n\n"
-                              f"💀 {self.io.tag(victim)} is dead.\n{found}")
+                              f"💀 {self.io.tag(victim)} is dead.\n\n{found}")
             if len(self.alive) <= FINAL_ALIVE:
                 break
 
