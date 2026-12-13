@@ -162,7 +162,7 @@ SUSPECT = [
      ("c", "That's not a denial from either of you.")],
     [("a", "{b}, you were the first one to say it wasn't you."),
      ("b", "Because you were already staring, {a}."),
-     ("c", "Actually, {a}, you stare at everyone. Explain that.")],
+     ("c", "And you stare at everyone, {a}, so we're even.")],
     [("a", "Whoever it is, they're acting normal."),
      ("b", "Then who's acting the most normal, {a}?"),
      ("c", "Honestly? You, {b}."),
@@ -211,9 +211,9 @@ CLUE_DEFEND_ALONE = [
 ]
 CLUE_FOLLOW = [
     "I want to believe you, {b}. I really do.",
-    "That was a fast answer, {b}.",
+    "That was a fast answer, {b}. I'll remember that.",
     "{b} has a point. Let's not rush this one.",
-    "Keep talking, {b}. I'm not convinced yet.",
+    "I'm not convinced yet, {b}, but we'll see.",
 ]
 CLUE_NOBODY = [
     'None of us here even matches "{clue}". That has to be the fake clue.',

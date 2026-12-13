@@ -164,6 +164,8 @@ class Story:
         prompt = (
             f"{context}\n\n{task}\nWrite ONE connected conversation of {count} lines between: "
             f"{', '.join(speakers)}. Each line directly answers or reacts to the line right before it. "
+            "This is a brand-new conversation: the first line must not answer anything said earlier. "
+            "Finish it properly: the last line wraps things up and leaves no question or challenge hanging. "
             "Include questions that get answered, and let two or three people go back and forth before "
             "someone new jumps in. Max 18 words per line. Only use someone's name when they just spoke "
             f"or are being talked about.{avoid}\n"

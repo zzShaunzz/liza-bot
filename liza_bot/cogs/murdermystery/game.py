@@ -64,7 +64,6 @@ class Game:
         self.planted = self.rng.choice(keys)  # this clue lies, until forensics catches it
         self.exposed = False
         self.newest = None                   # (feature, label) of the clue revealed last
-        self.last_talk = []                  # so the next conversation can follow on
         self.clues = []                      # revealed clue sentences
         self.revealed = {}                   # feature -> option index
         self.players = {}                    # user_id -> {"correct", "votes", "first"}
@@ -166,17 +165,17 @@ class Game:
         ]
         return "\n".join(parts)
 
-    async def write_talk(self, setting, accusing, extra="", follow_on=True, event=None):
-        """Ask the story for a conversation. Nothing is posted yet."""
+    async def write_talk(self, setting, accusing, extra="", event=None):
+        """Ask the story for a conversation. Nothing is posted yet.
+
+        Each conversation stands on its own, so it never replies to a line from an earlier one.
+        """
         suspects = None
         if accusing:
             suspects = {}
             for speaker in self.alive:
                 pool = [n for n in self.alive if n != speaker and self.matching(n)]
                 suspects[speaker] = self.rng.choice(pool or [n for n in self.alive if n != speaker])
-        if follow_on and self.last_talk:
-            said = "\n".join(f"{n}: {line}" for n, line in self.last_talk[-5:])
-            extra = f"{extra}\nWhat was said before this:\n{said}"
         return await self.story.discussion(
             list(self.alive), self.context(setting, extra), suspects, event,
             self.facts() if accusing else None,
@@ -185,7 +184,6 @@ class Game:
     async def show_talk(self, accusing, lines):
         """Post a finished conversation under its heading."""
         await self.io.say("### 🗯️ Who did it?" if accusing else "### 💬 Cousin chatter")
-        self.last_talk = lines
         await self.io.dialogue(lines)
         await self.pause(LINE_DELAY)
 
@@ -241,11 +239,10 @@ class Game:
 
             # Fresh conversation about the murder itself, not a continuation of the pre-murder banter.
             # It is written while the pause runs, so players wait less.
-            self.last_talk = []
             writing = asyncio.create_task(self.write_talk(
                 setting, True,
                 self.aftermath(victim, f"{victim} was just murdered.", clue),
-                follow_on=False, event=("murdered", victim),
+                event=("murdered", victim),
             ))
             try:
                 await self.pause(LINE_DELAY)
