@@ -10,9 +10,11 @@ from .cast import FEATURES, FEATURES_PER_GAME, NAMES
 # ---- Settings you can change ----------------------------------------------
 VOTE_SECONDS = 30      # how long players have to vote each round
 DISCUSS_SECONDS = 30   # members can chat for this long before each vote (they can skip it)
-LINE_DELAY = 4.0       # general pause; each dialogue line waits up to half of this (higher = slower)
+LINE_DELAY = 4.0       # each dialogue line waits up to half of this (higher = slower)
+SECTION_DELAY = 2.0    # pause between sections of a round
 FINAL_ALIVE = 4        # murderer wins when only this many characters are left
-INTRO_DELAY = 4.0      # seconds to read each intro message; longer messages wait a little extra
+INTRO_DELAY = 2.5      # seconds to read each intro message; longer messages wait a little extra
+MAX_WAIT = 15          # longest players wait on the AI before the backup lines are used
 DIVIDER = "━━━━━━━━━━━━━━━━━━━━━━"   # line drawn between rounds and before the verdict
 # ----------------------------------------------------------------------------
 
@@ -178,16 +180,26 @@ class Game:
             for speaker in self.alive:
                 pool = [n for n in self.alive if n != speaker and self.matching(n)]
                 suspects[speaker] = self.rng.choice(pool or [n for n in self.alive if n != speaker])
+        speakers, facts = list(self.alive), self.facts() if accusing else None
+        self.backup = lambda: self.story.backup(speakers, suspects, event, facts)
         return await self.story.discussion(
             list(self.alive), self.context(setting, extra), suspects, event,
-            self.facts() if accusing else None,
+            facts,
         )
+
+    async def ready_talk(self):
+        """The conversation being written, or the backup if the AI is taking too long."""
+        done, _ = await asyncio.wait({self.pending}, timeout=MAX_WAIT)
+        if done:
+            return self.pending.result()
+        self.pending.cancel()
+        return self.backup()
 
     async def show_talk(self, accusing, lines):
         """Post a finished conversation under its heading."""
         await self.io.say("### 🗯️ Who did it?" if accusing else "### 💬 Cousin chatter")
         await self.io.dialogue(lines)
-        await self.pause(LINE_DELAY)
+        await self.pause(SECTION_DELAY)
 
     # ---- main loop ----
     async def run(self):
@@ -225,9 +237,9 @@ class Game:
         await self.io.say(f"{DIVIDER}\n### 🧾 The suspects\n" + self.roster())
         await self.pause(INTRO_DELAY + 2)
         for number in itertools.count(1):
-            await self.pause(LINE_DELAY)
+            await self.pause(SECTION_DELAY)
             await self.io.say(f"{DIVIDER}\n## 🕯️ Round {number}\n{DIVIDER}")
-            await self.show_talk(bool(self.dead), await self.pending)
+            lines, accusing = await self.ready_talk(), bool(self.dead)
 
             victim = self.rng.choice([n for n in self.alive if n != self.murderer])
             story = await self.story.murder(victim, setting)
@@ -235,25 +247,22 @@ class Game:
             self.dead[victim] = f"murdered, round {number}"
             clue = self.next_clue()
             found = f"🔎 **Clue:** {clue}" if clue else "🔎 The murderer left nothing new behind."
+            # The talk about this murder is written while players read the first conversation.
+            # It stands on its own, so it doesn't continue the pre-murder banter.
+            if len(self.alive) > FINAL_ALIVE:
+                self.pending = asyncio.create_task(self.write_talk(
+                    setting, True,
+                    self.aftermath(victim, f"{victim} was just murdered.", clue),
+                    event=("murdered", victim),
+                ))
+            await self.show_talk(accusing, lines)
             await self.io.say(f"### 🌑 The lights go out...\n*{' '.join(story.split())}*\n\n"
                               f"💀 {self.io.tag(victim)} is dead.\n\n{found}")
             if len(self.alive) <= FINAL_ALIVE:
                 break
 
-            # Fresh conversation about the murder itself, not a continuation of the pre-murder banter.
-            # It is written while the pause runs, so players wait less.
-            writing = asyncio.create_task(self.write_talk(
-                setting, True,
-                self.aftermath(victim, f"{victim} was just murdered.", clue),
-                event=("murdered", victim),
-            ))
-            try:
-                await self.pause(LINE_DELAY)
-                lines = await writing
-            except BaseException:
-                writing.cancel()
-                raise
-            await self.show_talk(True, lines)
+            await self.pause(LINE_DELAY)
+            await self.show_talk(True, await self.ready_talk())
             await self.io.say(
                 "### 🧾 Who's left\n" + self.roster() + "\n### 🔎 Clues so far\n"
                 + "\n".join(f"• {c}" for c in self.clues)
@@ -319,7 +328,7 @@ class Game:
         )
         best = ranked[0][1]["correct"]
         rows = []
-        for user, r in ranked[:15]:
+        for user, r in ranked[:40]:
             crown = "👑 " if best and r["correct"] == best else "• "
             first = f", first right in round {r['first']}" if r["first"] else ""
             rows.append(f"{crown}<@{user}>: {r['correct']}/{r['votes']} correct{first}")

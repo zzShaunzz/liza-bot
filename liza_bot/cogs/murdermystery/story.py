@@ -184,6 +184,10 @@ class Story:
         log.warning("Using the backup dialogue for this conversation")
         return self._scripted(speakers, suspects_by_speaker, event, facts)
 
+    def backup(self, speakers, suspects_by_speaker=None, event=None, facts=None):
+        """A conversation with no AI, for when it is unavailable or too slow."""
+        return self._scripted(speakers, suspects_by_speaker, event, facts)
+
     def _scripted(self, speakers, suspects, event=None, facts=None):
         """Backup conversation, stitched from scenes that haven't been used recently."""
         unheard = random.sample(speakers, len(speakers))

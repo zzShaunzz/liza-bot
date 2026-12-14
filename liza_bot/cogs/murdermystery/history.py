@@ -40,6 +40,23 @@ async def delete_all(messages):
     return removed
 
 
+STAT_ROW = re.compile(r"^(?:👑|•) <@!?(\d+)>: (\d+)/(\d+) correct", re.MULTILINE)
+
+
+async def read_past_results(channel, me):
+    """Every finished game's results, read back from the stats messages left in the channel.
+
+    Returns a list of {user_id: (correct_votes, total_votes)}, one per game.
+    """
+    games = []
+    async for message in channel.history(limit=None):
+        if message.author.id == me.id and "📊 Game stats" in message.content:
+            rows = {int(u): (int(c), int(v)) for u, c, v in STAT_ROW.findall(message.content)}
+            if rows:
+                games.append(rows)
+    return games
+
+
 async def clear_old_games(channel, me, scores, limit=3000):
     """Save leftover games to the log, then delete their story messages."""
     old = []

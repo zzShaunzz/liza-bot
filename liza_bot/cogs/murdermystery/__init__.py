@@ -13,7 +13,7 @@ from cogs.openrouter import AIError, chat
 
 from .cast import EMOJI
 from .game import LINE_DELAY, Game
-from .history import LogView, clear_old_games, delete_all, outcome
+from .history import LogView, clear_old_games, delete_all, outcome, read_past_results
 from .lock import ChatLock, recover
 from .scores import Scores
 from .story import SYSTEM, Story
@@ -356,6 +356,8 @@ class MurderMystery(commands.Cog):
         self.last_features = []     # item categories of the previous game
         self.startup = None
         self.cleanups = set()
+        self.restored = False       # True once the leaderboard has been checked against the channel
+        self.restoring = asyncio.Lock()
 
     async def cog_unload(self):
         if self.running():
@@ -375,6 +377,7 @@ class MurderMystery(commands.Cog):
         if not channel:
             log.warning("Game channel not found")
             return
+        await self.restore_leaderboard(channel)
         try:
             if not self.running():
                 await self.reopen_if_stuck(channel)
@@ -391,6 +394,22 @@ class MurderMystery(commands.Cog):
             await self.learn(channel.guild)
         except Exception:
             log.exception("Could not learn chat styles")
+
+    async def restore_leaderboard(self, channel):
+        """If the saved leaderboard was wiped by a redeploy, rebuild it from the channel's game stats."""
+        async with self.restoring:
+            if self.restored or channel is None:
+                return
+            try:
+                guild = channel.guild.id
+                if not self.scores.has_scores(guild):
+                    games = await read_past_results(channel, self.bot.user)
+                    for results in games:
+                        self.scores.add_game(guild, results)
+                    log.info("Leaderboard rebuilt from %d past games", len(games))
+                self.restored = True
+            except Exception:
+                log.exception("Could not rebuild the leaderboard")
 
     async def reopen_if_stuck(self, channel):
         """If the bot died during a game, the channel may still be locked. Open it again."""
@@ -429,6 +448,7 @@ class MurderMystery(commands.Cog):
         io = ChannelIO(channel, self.starter)
         self.io = io
         try:
+            await self.restore_leaderboard(channel)     # before this game adds to it
             try:
                 await self.reopen_if_stuck(channel)     # never save a leftover lock as "normal"
             except discord.HTTPException as e:
@@ -516,9 +536,13 @@ class MurderMystery(commands.Cog):
     @app_commands.command(name="mmleaderboard", description="Top murder mystery detectives in this server")
     @app_commands.guild_only()
     async def mmleaderboard(self, interaction: discord.Interaction):
+        await interaction.response.defer()          # rebuilding after a redeploy can take a moment
+        channel = self.bot.get_channel(CHANNEL_ID)
+        if channel is not None and channel.guild.id == interaction.guild_id:
+            await self.restore_leaderboard(channel)
         rows = self.scores.top(interaction.guild_id)
         if not rows:
-            await interaction.response.send_message("No scores yet. Start a game with `/murdermystery`!")
+            await interaction.followup.send("No scores yet. Start a game with `/murdermystery`!")
             return
         medals = ["🥇", "🥈", "🥉"]
         lines = []
@@ -528,7 +552,7 @@ class MurderMystery(commands.Cog):
                 f"{place} <@{user}>: **{points}** pts ({round(100 * points / votes)}% accurate, {games} games)"
             )
         embed = discord.Embed(title="🕵️ Detective Leaderboard", description="\n".join(lines))
-        await interaction.response.send_message(embed=embed)
+        await interaction.followup.send(embed=embed)
 
 
     @app_commands.command(name="mmgamelogs", description="Read past murder mystery games")

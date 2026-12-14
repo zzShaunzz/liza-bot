@@ -1,4 +1,7 @@
-"""Server-wide leaderboard, saved in a small database file so it survives restarts."""
+"""Server-wide leaderboard, saved in a small database file.
+
+If the file is lost (a redeploy without a volume), it is rebuilt from the game stats in the channel.
+"""
 import json
 import sqlite3
 import time
@@ -44,6 +47,9 @@ class Scores:
                     "correct = correct + excluded.correct, votes = votes + excluded.votes, games = games + 1",
                     (guild, user, correct, votes),
                 )
+
+    def has_scores(self, guild):
+        return self.db.execute("SELECT 1 FROM scores WHERE guild = ? LIMIT 1", (guild,)).fetchone() is not None
 
     def top(self, guild, limit=10):
         """[(user_id, points, total_votes, games)], best first."""

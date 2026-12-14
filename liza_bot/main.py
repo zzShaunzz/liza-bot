@@ -308,6 +308,7 @@ async def load_cogs(bot: commands.Bot):
         "cogs.zombie_game",
         "cogs.message_pull",
         "cogs.murdermystery",
+        "cogs.command_list",
     ]
 
     for cog in cogs_to_load:
