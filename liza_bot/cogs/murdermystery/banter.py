@@ -114,6 +114,19 @@ REACTIONS = {
          ("b", "Seriously, {a}? Now?"),
          ("a", "I cope with jokes, {b}. I'm going to miss them.")],
     ],
+    "saved": [
+        [("a", "{v}! You're shaking. Are you okay?"),
+         ("v", "Barely, {a}. Somebody came for me, and somebody else saved me."),
+         ("a", "Whoever the medic is, I owe them one.")],
+        [("a", "Wait, {v} made it?"),
+         ("v", "Don't sound so surprised, {a}."),
+         ("a", "I'm relieved, {v}! Surprised and relieved.")],
+        [("a", "{v}, did you see who it was?"),
+         ("v", "Too dark, {a}. I just heard breathing."),
+         ("b", "Then nobody goes anywhere alone.")],
+        [("a", "That was way too close, {v}."),
+         ("v", "I know, {a}. Stay next to me from now on.")],
+    ],
     "voted_out": [
         [("a", "We sent {v} away and they were innocent."),
          ("b", "Don't remind me, {a}. I still see their face.")],
@@ -206,8 +219,8 @@ CLUE_DEFEND_SHARED = [
     "Then ask {o} the same thing, {a}.",
 ]
 CLUE_DEFEND_ALONE = [
-    "I know how it looks, {a}. It could be the planted one.",
-    "One clue is fake, {a}. Don't bet me on it.",
+    "I know how it looks, {a}. Clues can be wrong.",
+    "That one might be a dud, {a}. Don't bet me on it.",
 ]
 CLUE_FOLLOW = [
     "I want to believe you, {b}. I really do.",
@@ -216,5 +229,5 @@ CLUE_FOLLOW = [
     "I'm not convinced yet, {b}, but we'll see.",
 ]
 CLUE_NOBODY = [
-    'None of us here even matches "{clue}". That has to be the fake clue.',
+    'None of us here even matches "{clue}". That clue must be wrong.',
 ]

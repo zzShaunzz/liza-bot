@@ -12,7 +12,10 @@ VOTE_SECONDS = 30      # how long players have to vote each round
 DISCUSS_SECONDS = 30   # members can chat for this long before each vote (they can skip it)
 LINE_DELAY = 4.0       # each dialogue line waits up to half of this (higher = slower)
 SECTION_DELAY = 2.0    # pause between sections of a round
-FINAL_ALIVE = 4        # murderer wins when only this many characters are left
+FINAL_ALIVE = 3        # murderer wins when only this many characters are left (murderer included)
+DETECTIVE_ACCURACY = 0.75   # chance a clue is true while the detective is alive
+LUCK_ACCURACY = 0.5    # chance a clue is true after the detective is gone
+REVEAL_EVERY = 2       # after the detective is gone, clues are checked in batches of this size
 INTRO_DELAY = 2.5      # seconds to read each intro message; longer messages wait a little extra
 MAX_WAIT = 15          # longest players wait on the AI before the backup lines are used
 DIVIDER = "━━━━━━━━━━━━━━━━━━━━━━"   # line drawn between rounds and before the verdict
@@ -55,7 +58,7 @@ class Game:
         self.rng = rng or random.Random()
         self.alive = list(NAMES)
         self.dead = {}                       # name -> how they left
-        self.murderer = self.rng.choice(NAMES)
+        self.murderer, self.detective, self.medic = self.rng.sample(NAMES, 3)
         # Different item categories from the game before.
         keys = self.rng.sample([k for k in FEATURES if k not in avoid], FEATURES_PER_GAME)
         self.features = keys
@@ -64,12 +67,9 @@ class Game:
             name: dict(zip(keys, combo))
             for name, combo in zip(NAMES, self.rng.sample(combos, len(NAMES)))
         }
-        self.clue_order = self.rng.sample(keys, len(keys))
-        self.planted = self.rng.choice(keys)  # this clue lies, until forensics catches it
-        self.exposed = False
-        self.newest = None                   # (feature, label) of the clue revealed last
-        self.clues = []                      # revealed clue sentences
-        self.revealed = {}                   # feature -> option index
+        self.to_clue = []                    # item categories still to get a clue this time round
+        self.newest = None                   # the clue given last
+        self.clues = []                      # {"key", "choice", "text", "true", "judged", "detective"}
         self.players = {}                    # user_id -> {"correct", "votes", "first"}
         self.participants = set()            # members who joined or talked: a vote waits for them
 
@@ -81,37 +81,72 @@ class Game:
             out.append(label if words else icon)
         return ", ".join(out) if words else " ".join(out)
 
-    def matching(self, name):
-        """Could this character be the murderer? One clue may be wrong until exposed."""
-        misses = sum(self.profile[name][k] != v for k, v in self.revealed.items())
-        return misses <= (0 if self.exposed else 1)
+    def hits(self, name):
+        """How many clues point at this character (clues already proved false point the other way)."""
+        score = 0
+        for clue in self.clues:
+            match = self.profile[name][clue["key"]] == clue["choice"]
+            score += match != (clue["judged"] and not clue["true"])
+        return score
 
     def next_clue(self):
-        for key in self.clue_order:
-            if key not in self.revealed:
-                choice = self.profile[self.murderer][key]
-                if key == self.planted:
-                    choice = 1 - choice
-                self.revealed[key] = choice
-                icon, label = FEATURES[key]["options"][choice]
-                self.newest = (key, label)
-                clue = f"{icon} " + fix_articles(self.rng.choice(FEATURES[key]["clues"]).format(label))
-                self.clues.append(clue)
-                return clue
-        if not self.exposed:
-            self.exposed = True
-            fake = self.revealed[self.planted]
-            real = self.profile[self.murderer][self.planted]
-            self.revealed[self.planted] = real
-            where = self.clue_order.index(self.planted)
-            self.clues[where] = f"~~{self.clues[where]}~~ (planted)"
-            options = FEATURES[self.planted]["options"]
-            self.newest = (self.planted, options[real][1])
-            clue = (f"🕵️ Forensics: the **{options[fake][1]}** clue was planted! "
-                    f"The murderer really has {options[real][0]} **{options[real][1]}**.")
-            self.clues.append(clue)
-            return clue
-        return None
+        """A new clue about one of the murderer's items. It is not always true."""
+        if not self.to_clue:
+            self.to_clue = self.rng.sample(self.features, len(self.features))
+        key = self.to_clue.pop(0)
+        by_detective = self.detective in self.alive
+        true = self.rng.random() < (DETECTIVE_ACCURACY if by_detective else LUCK_ACCURACY)
+        real = self.profile[self.murderer][key]
+        choice = real if true else 1 - real
+        icon, label = FEATURES[key]["options"][choice]
+        wordings = [f"{icon} " + fix_articles(w.format(label)) for w in FEATURES[key]["clues"]]
+        unused = [w for w in wordings if w not in {c["text"] for c in self.clues}]
+        clue = {"key": key, "choice": choice, "label": label, "text": self.rng.choice(unused or wordings),
+                "true": true, "judged": False, "detective": by_detective}
+        self.clues.append(clue)
+        self.newest = clue
+        return clue["text"]
+
+    @staticmethod
+    def verdict(clue):
+        return f"✅ {clue['text']}" if clue["true"] else f"❌ ~~{clue['text']}~~"
+
+    def clue_list(self):
+        rows = [self.verdict(c) if c["judged"] else f"• {c['text']}" for c in self.clues]
+        about = ("-# From the detective: right about 3 times in 4" if self.detective in self.alive else
+                 "-# Unchecked clues without the detective are 50/50")
+        return "### 🔎 Clues so far\n" + about + "\n" + "\n".join(rows or ["• None yet"])
+
+    def check_clues(self):
+        """Once the detective is gone, say which of the newer clues were true, a batch at a time."""
+        waiting = [c for c in self.clues if not c["detective"] and not c["judged"]]
+        if len(waiting) < REVEAL_EVERY:
+            return None
+        for clue in waiting:
+            clue["judged"] = True
+        return "### 🕵️ Clue check\n" + "\n".join(self.verdict(c) for c in waiting)
+
+    def detective_report(self):
+        """One-time reveal when the detective dies: their clues checked, and a shortlist of suspects."""
+        mine = [c for c in self.clues if c["detective"]]
+        for clue in mine:
+            clue["judged"] = True
+        right = sum(c["true"] for c in mine)
+        innocents = [n for n in self.alive if n != self.murderer]
+        # One innocent is crossed off per true clue, but at least one always stays beside the murderer.
+        removed = set(self.rng.sample(innocents, max(0, min(right, len(innocents) - 1))))
+        shortlist = [n for n in NAMES if n in self.alive and n not in removed]
+        checked = "\n".join(self.verdict(c) for c in mine) or "They had not found any clues yet."
+        return (f"### 🕵️ The detective's case file\n{checked}\n\n"
+                f"**Suspect shortlist** ({right} true clue{'' if right == 1 else 's'}, "
+                f"the murderer is one of these):\n" + "\n".join(self.io.tag(n) for n in shortlist))
+
+    def remove(self, name, how):
+        """Take a character out. Returns the role to announce, if they had one."""
+        role = {self.detective: "detective", self.medic: "medic"}.get(name)
+        self.alive.remove(name)
+        self.dead[name] = f"{how}, the {role}" if role else how
+        return role
 
     def expected(self):
         """Everyone a vote or discussion must wait for before it can end early."""
@@ -121,12 +156,10 @@ class Game:
         """What the cousins could actually point at: the newest clue and who matches it."""
         if not self.newest:
             return None
-        key, label = self.newest
-        people = {}
-        for name in self.alive:
-            hits = sum(self.profile[name][k] == v for k, v in self.revealed.items())
-            people[name] = {"hits": hits, "has_clue": self.profile[name][key] == self.revealed[key]}
-        return {"clue": label, "total": len(self.revealed), "people": people}
+        key, choice = self.newest["key"], self.newest["choice"]
+        people = {name: {"hits": self.hits(name), "has_clue": self.profile[name][key] == choice}
+                  for name in self.alive}
+        return {"clue": self.newest["label"], "total": len(self.clues), "people": people}
 
     def roster(self):
         key = "\n".join(
@@ -143,15 +176,16 @@ class Game:
     def context(self, setting, extra=""):
         people = "\n".join(f"- {n} has: {self.belongings(n, words=True)}" for n in self.alive)
         out = ", ".join(f"{n} ({how})" for n, how in self.dead.items()) or "nobody"
-        clues = " ".join(self.clues) or "none yet"
+        marks = {(True, True): " (confirmed true)", (True, False): " (proved false)"}
+        clues = " ".join(c["text"] + marks.get((c["judged"], c["true"]), "") for c in self.clues) or "none yet"
         return (f"Setting: {setting}\nStill here (the only people who may speak):\n{people}\n"
                 f"Gone (never speak, but may be mentioned): {out}\n"
-                f"Clues so far (one may be planted): {plain(clues)}\n{extra}"
+                f"Clues so far (some may be wrong): {plain(clues)}\n{extra}"
                 + ("\nHow each one talks (copy the style, stay all-ages):\n"
                    + "\n".join(f"- {n}: {s}" for n, s in self.styles.items() if n in self.alive)
                    if self.styles else ""))
 
-    def aftermath(self, who, what, clue=None):
+    def aftermath(self, who, what, clue=None, survived=False):
         """Instructions that make the next conversation react to something that just happened."""
         parts = [
             f"JUST HAPPENED: {what}",
@@ -164,7 +198,8 @@ class Game:
         parts += [
             "Every line must directly answer or push back on the line right before it. "
             "No one changes the subject.",
-            f"{who} is gone and must not speak. Nobody knows who the murderer is, "
+            (f"{who} survived and speaks, shaken. " if survived else f"{who} is gone and must not speak. ")
+            + "Nobody knows who the murderer is, "
             "so people only suspect, never state it as fact.",
         ]
         return "\n".join(parts)
@@ -178,8 +213,9 @@ class Game:
         if accusing:
             suspects = {}
             for speaker in self.alive:
-                pool = [n for n in self.alive if n != speaker and self.matching(n)]
-                suspects[speaker] = self.rng.choice(pool or [n for n in self.alive if n != speaker])
+                others = [n for n in self.alive if n != speaker]
+                best = max(self.hits(n) for n in others)
+                suspects[speaker] = self.rng.choice([n for n in others if self.hits(n) == best])
         speakers, facts = list(self.alive), self.facts() if accusing else None
         self.backup = lambda: self.story.backup(speakers, suspects, event, facts)
         return await self.story.discussion(
@@ -224,11 +260,13 @@ class Game:
         await self.io.say(
             f"{DIVIDER}\n### 📖 How to play\n"
             "🔪 One cousin is secretly the murderer\n"
-            "🔎 Each murder leaves a clue. Match it to people's items\n"
-            "⚠️ **One of the first four clues is planted and false**\n"
+            "🕵️ One is secretly the **detective**: their clues are right about 3 times in 4\n"
+            "🩺 One is secretly the **medic**: each night they protect someone, maybe themselves\n"
+            "🔎 Match the clues to people's items\n"
+            "⚠️ **If the detective dies, new clues are only 50/50**\n"
             "🗳️ More than half the votes sends someone out\n"
             "⭐ Every correct vote earns you a point\n"
-            f"🩸 The murderer wins if only {FINAL_ALIVE} cousins are left"
+            f"🩸 The murderer wins if only {FINAL_ALIVE} cousins are left, murderer included"
         )
         join = getattr(self.io, "open_join", None)
         if join:                                     # a button so the vote knows who is playing
@@ -239,34 +277,57 @@ class Game:
         for number in itertools.count(1):
             await self.pause(SECTION_DELAY)
             await self.io.say(f"{DIVIDER}\n## 🕯️ Round {number}\n{DIVIDER}")
-            lines, accusing = await self.ready_talk(), bool(self.dead)
+            lines, accusing = await self.ready_talk(), number > 1
 
+            # The medic picks first, without knowing who the murderer will go for.
+            shield = self.rng.choice(self.alive) if self.medic in self.alive else None
             victim = self.rng.choice([n for n in self.alive if n != self.murderer])
-            story = await self.story.murder(victim, setting)
-            self.alive.remove(victim)
-            self.dead[victim] = f"murdered, round {number}"
-            clue = self.next_clue()
-            found = f"🔎 **Clue:** {clue}" if clue else "🔎 The murderer left nothing new behind."
-            # The talk about this murder is written while players read the first conversation.
+            saved = victim == shield
+
+            night = "### 🌑 The lights go out...\n"
+            if saved:
+                story = await self.story.rescue(victim)
+                outcome = f"🛡️ {self.io.tag(victim)} was attacked, but **the medic saved them!** Nobody dies."
+                role = None
+            else:
+                story = await self.story.murder(victim, setting)
+                role = self.remove(victim, f"murdered, round {number}")
+                outcome = f"💀 {self.io.tag(victim)} is dead."
+                if role:
+                    outcome += f"\n🎭 They were the **{role}**!"
+            night += f"*{' '.join(story.split())}*\n\n"
+            if shield:
+                night += f"🩺 The medic protected {self.io.tag(shield)} tonight.\n"
+            night += outcome
+
+            report = check = clue = None
+            if role == "detective":
+                report = self.detective_report()
+            else:
+                clue = self.next_clue()
+                night += f"\n\n🔎 **New clue:** {clue}"
+                check = self.check_clues()
+            # The talk about tonight is written while players read the first conversation.
             # It stands on its own, so it doesn't continue the pre-murder banter.
+            event = ("saved" if saved else "murdered", victim)
+            happened = (f"{victim} was just attacked, but the medic saved them." if saved
+                        else f"{victim} was just murdered.")
             if len(self.alive) > FINAL_ALIVE:
                 self.pending = asyncio.create_task(self.write_talk(
-                    setting, True,
-                    self.aftermath(victim, f"{victim} was just murdered.", clue),
-                    event=("murdered", victim),
-                ))
+                    setting, True, self.aftermath(victim, happened, clue, survived=saved), event=event))
             await self.show_talk(accusing, lines)
-            await self.io.say(f"### 🌑 The lights go out...\n*{' '.join(story.split())}*\n\n"
-                              f"💀 {self.io.tag(victim)} is dead.\n\n{found}")
+            await self.io.say(night)
+            for extra_message in (report, check):
+                if extra_message:
+                    await self.pause(SECTION_DELAY)
+                    await self.io.say(extra_message)
             if len(self.alive) <= FINAL_ALIVE:
                 break
 
             await self.pause(LINE_DELAY)
             await self.show_talk(True, await self.ready_talk())
-            await self.io.say(
-                "### 🧾 Who's left\n" + self.roster() + "\n### 🔎 Clues so far\n"
-                + "\n".join(f"• {c}" for c in self.clues)
-            )
+            await self.io.say("### 🧾 Who's left\n" + self.roster())
+            await self.io.say(self.clue_list())
 
             discuss = getattr(self.io, "discuss", None)
             if discuss:                              # chat opens briefly so members can talk it over
@@ -287,19 +348,21 @@ class Game:
                 await self.io.say(f"### 🗳️ Votes\n{tally}")    # part of the story: deleted afterwards
                 await self.io.final(
                     f"{DIVIDER}\n## 🎉 Case closed!\n{self.io.tag(chosen)} **was the murderer!** "
-                    f"Great detective work, {winners}"
+                    f"Great detective work, {winners}\n\n{self.cast_reveal()}"
                 )
                 return True
             if chosen:
-                self.alive.remove(chosen)
-                self.dead[chosen] = f"wrongly voted out, round {number}"
+                role = self.remove(chosen, f"wrongly voted out, round {number}")
                 extra = self.aftermath(
                     chosen, f"{chosen} was just voted out, and turned out to be innocent."
                 )
                 event = ("voted_out", chosen)
-                await self.io.say(f"### 🗳️ Votes\n{tally}\n\n{self.io.tag(chosen)} is thrown out... **and was innocent.** 😬")
+                unmasked = f"\n🎭 They were the **{role}**!" if role else ""
+                await self.io.say(f"### 🗳️ Votes\n{tally}\n\n{self.io.tag(chosen)} is thrown out... **and was innocent.** 😬{unmasked}")
                 if len(self.alive) <= FINAL_ALIVE:
                     break
+                if role == "detective":
+                    await self.io.say(self.detective_report())
             else:
                 event = ("stalemate", None)
                 extra = ("JUST HAPPENED: the last vote had no majority, so nobody was sent out. "
@@ -312,9 +375,14 @@ class Game:
 
         await self.io.final(
             f"{DIVIDER}\n## 🩸 The murderer wins\nOnly {len(self.alive)} remain. It was "
-            f"{self.io.tag(self.murderer)} all along!"
+            f"{self.io.tag(self.murderer)} all along!\n\n{self.cast_reveal()}"
         )
         return False
+
+    def cast_reveal(self):
+        return (f"🔪 Murderer: {self.io.tag(self.murderer)}\n"
+                f"🕵️ Detective: {self.io.tag(self.detective)}\n"
+                f"🩺 Medic: {self.io.tag(self.medic)}")
 
     def results(self):
         return {u: (r["correct"], r["votes"]) for u, r in self.players.items()}

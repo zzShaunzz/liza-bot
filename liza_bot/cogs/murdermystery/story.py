@@ -127,6 +127,9 @@ class Story:
         """Scripted on purpose: free AI accounts have a small daily limit, saved for the conversations."""
         return f"{victim} {self._fresh(DEATHS)}. The room goes very, very quiet."
 
+    async def rescue(self, victim):
+        return f"{victim} {self._fresh(RESCUES)}."
+
     @staticmethod
     def parse(text, speakers):
         """Read "Name: line" rows, forgiving numbering, bullets, emoji codes and bold names."""
@@ -193,8 +196,8 @@ class Story:
         unheard = random.sample(speakers, len(speakers))
         lines = []
 
-        def play(scenes, **extra):
-            """Cast one scene, preferring people who haven't spoken yet."""
+        def play(scenes, victim=None, **extra):
+            """Cast one scene, preferring people who haven't spoken yet. Role "v" is the victim."""
             fits = []
             for scene in scenes:
                 roles = {who for who, _ in scene}
@@ -205,15 +208,18 @@ class Story:
                 return
             scene = self._fresh(fits, key=lambda sc: sc[0][1])
             cast = {who: who for who, _ in scene if who in NAMES}
-            open_roles = list(dict.fromkeys(who for who, _ in scene if who not in NAMES))
+            if victim:
+                cast["v"] = victim
+            open_roles = list(dict.fromkeys(who for who, _ in scene if who not in cast))
             last = lines[-1][0] if lines else None
+            extra.setdefault("v", victim)
             pool = [n for n in unheard if n not in cast.values()]
             pool += sorted((n for n in speakers if n not in pool and n not in cast.values()),
                            key=lambda n: (n == last, random.random()))
             cast.update(zip(open_roles, pool))
             for who, text in scene:
                 name = cast[who]
-                lines.append((name, text.format(**cast, **extra)))
+                lines.append((name, text.format(**{**extra, **cast})))
                 if name in unheard:
                     unheard.remove(name)
 
@@ -229,7 +235,10 @@ class Story:
 
         if event:
             kind, victim = event
-            play(REACTIONS.get(kind) or REACTIONS["stalemate"], v=victim)
+            if kind == "saved" and victim in speakers:
+                play(REACTIONS["saved"], victim=victim)
+            else:
+                play(REACTIONS.get(kind) or REACTIONS["stalemate"], v=victim)
         play(SUSPECT)
         if facts and facts.get("clue"):
             self._clue_exchange(lines, speakers, unheard, facts)
@@ -261,6 +270,14 @@ TOPICS = [
     "a ridiculous would-you-rather", "plans for the next holiday", "who has the worst music taste",
     "a dare that went wrong last time", "grandma's house rules", "who would survive a zombie movie",
     "a missing charger", "someone's new hobby",
+]
+
+RESCUES = [
+    "was about to be flattened by a falling bookshelf when someone yanked them clear",
+    "reached for a suspiciously fizzy soda, and it was slapped away just in time",
+    "was getting wrapped up in fairy lights when someone snipped them free",
+    "stepped toward a booby-trapped staircase and was pulled back by the collar",
+    "heard footsteps behind them, then a shout, and the attacker fled into the dark",
 ]
 
 DEATHS = [
