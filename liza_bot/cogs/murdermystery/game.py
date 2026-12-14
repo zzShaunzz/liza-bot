@@ -21,6 +21,7 @@ JOIN_WAIT = 12         # seconds to press "I'm playing" before the suspects appe
 MAX_WAIT = 15          # longest players wait on the AI before the backup lines are used
 RULE_PACE = 1.6        # seconds between lines as the rules appear
 ROW_PACE = 1.0         # seconds between lines as the item key and suspects appear
+NIGHT_PACE = 2.5       # seconds between beats when the lights go out
 DIVIDER = "━━━━━━━━━━━━━━━━━━━━━━"   # line drawn between rounds and before the verdict
 # ----------------------------------------------------------------------------
 
@@ -335,7 +336,8 @@ class Game:
                 self.pending = asyncio.create_task(self.write_talk(
                     setting, True, self.aftermath(victim, happened, clue, survived=saved), event=event))
             await self.show_talk(accusing, lines)
-            await self.io.say(night)
+            header, *rows = night.split("\n")
+            await self.unfold(header, rows, NIGHT_PACE)     # one beat at a time, for suspense
             for extra_message in (report, check):
                 if extra_message:
                     await self.pause(SECTION_DELAY)

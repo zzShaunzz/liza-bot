@@ -268,8 +268,8 @@ class ChannelIO:
         full = "\n".join([header, *rows])[:2000]
         message = None
         for count, row in enumerate(rows, 1):
-            if not row.strip():
-                continue                                    # a blank line appears with the next one
+            if not row.strip() or row.startswith("━"):
+                continue                                    # blank lines and dividers come with the next line
             text = "\n".join([header, *rows[:count]])[:2000]
             try:
                 if message is None:
