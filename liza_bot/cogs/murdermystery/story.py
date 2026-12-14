@@ -16,6 +16,8 @@ from .cast import CHARACTERS, NAMES
 
 log = logging.getLogger("story")
 
+FAMILIES = sorted({c[4] for c in CHARACTERS})
+
 MODEL = os.getenv("CLAUDE_MODEL", "claude-haiku-5-5")
 
 CAST_SHEET = "\n".join(
@@ -110,12 +112,13 @@ class Story:
         ])
         text = await self._ask(
             f"Write a 2-sentence intro, under 40 words in total. Setting: {setting}. All ten cousins gather there, "
-            "and end on a hint that something is about to go wrong."
+            "and end on a hint that something is about to go wrong. Call them \"the cousins\": "
+            "do not list any names or family names."
         )
         if text:                                    # never longer than 2 short sentences
             parts = re.split(r"(?<=[.!?])\s+", " ".join(text.split()))
             text = " ".join(parts[:2])
-            if len(text) > 280:
+            if len(text) > 280 or any(family in text for family in FAMILIES):   # it tends to garble the list
                 text = None
         text = text or (
             f"The cousins have all gathered at {setting}, and the snacks are out. "
