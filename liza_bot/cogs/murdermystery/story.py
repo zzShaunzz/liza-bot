@@ -10,7 +10,7 @@ import re
 
 from cogs.openrouter import AIError, chat
 
-from .banter import (AGREE, BANTER, CLUE_ACCUSE, CLUE_DEFEND_ALONE, CLUE_DEFEND_SHARED,
+from .banter import (ACCUSES, AGREE, BANTER, CLUE_ACCUSE, CLUE_DEFEND_ALONE, CLUE_DEFEND_SHARED,
                      CLUE_FOLLOW, CLUE_NOBODY, REACTIONS, SUSPECT)
 from .cast import CHARACTERS, NAMES
 
@@ -132,7 +132,10 @@ class Story:
 
     @staticmethod
     def parse(text, speakers):
-        """Read "Name: line" rows, forgiving numbering, bullets, emoji codes and bold names."""
+        """Read "Name: line" rows, forgiving numbering, bullets, emoji codes and bold names.
+
+        A line tagged [suspects: Name] comes back as (speaker, line, name); the tag is never shown.
+        """
         lines = []
         names = {n.lower(): n for n in speakers}
         for raw in (text or "").splitlines():
@@ -140,9 +143,13 @@ class Story:
             row = re.sub(r"^\s*(?:\d+[.)]|[-*•>])\s*", "", row)
             name, sep, said = row.partition(":")
             name = names.get(re.sub(r"\(.*?\)", "", name).strip(" *_-\u200b").lower())
+            tag = re.search(r"\[\s*suspects?\s*:?\s*([A-Za-z]+)[^\]]*\]?", said, re.IGNORECASE)
+            if tag:
+                said = said[:tag.start()] + said[tag.end():]
             said = said.strip(" *_\"\u200b")
             if sep and name and said:
-                lines.append((name, said[:220]))
+                target = names.get(tag.group(1).lower()) if tag else None
+                lines.append((name, said[:220], target) if target and target != name else (name, said[:220]))
         return lines
 
     async def discussion(self, speakers, context, suspects_by_speaker=None, event=None, facts=None):
@@ -160,7 +167,9 @@ class Story:
             task = ("They are shaken and arguing about who did it. This must feel like real people, not a list "
                     "of evidence: feelings, alibis, how someone is acting, old family habits, siblings "
                     "defending or ratting out each other, someone changing their mind. At most one line in "
-                    "three may mention a clue or an item. Never list all the clues.")
+                    "three may mention a clue or an item. Never list all the clues. Whenever a line accuses or "
+                    "casts suspicion on a specific cousin, end that line with [suspects: TheirName]. At least "
+                    "three lines should do this.")
         openers = [k[4:] for k in self.used if k.startswith("ai: ")][-12:]
         avoid = "\nThese were used in earlier games, so write something clearly different:\n" + \
             "\n".join(f"- {o}" for o in openers) if openers else ""
@@ -180,8 +189,8 @@ class Story:
                 break                           # no answer at all: asking again would only use up the limit
             lines = self.parse(text, speakers)
             if len(lines) >= 4:
-                for _, said in lines[:3]:
-                    self._remember(f"ai: {said}")
+                for line in lines[:3]:
+                    self._remember(f"ai: {line[1]}")
                 return lines[:count + 2]
             log.warning("Unusable AI conversation (try %d): %r", attempt, text[:300])
         log.warning("Using the backup dialogue for this conversation")
@@ -217,9 +226,13 @@ class Story:
             pool += sorted((n for n in speakers if n not in pool and n not in cast.values()),
                            key=lambda n: (n == last, random.random()))
             cast.update(zip(open_roles, pool))
-            for who, text in scene:
+            marks = ACCUSES.get(scene[0][1], {})
+            for number, (who, text) in enumerate(scene):
                 name = cast[who]
-                lines.append((name, text.format(**{**extra, **cast})))
+                target = marks.get(number)
+                target = cast.get(target, target)
+                said = text.format(**{**extra, **cast})
+                lines.append((name, said, target) if target in speakers and target != name else (name, said))
                 if name in unheard:
                     unheard.remove(name)
 
@@ -259,7 +272,8 @@ class Story:
         o = next((n for n in holders if n not in (a, b)), None)
         defence = self._fresh(CLUE_DEFEND_SHARED if o else CLUE_DEFEND_ALONE)
         for name, text in ((a, self._fresh(CLUE_ACCUSE)), (b, defence), (c, self._fresh(CLUE_FOLLOW))):
-            lines.append((name, text.format(a=a, b=b, o=o, clue=clue)))
+            said = text.format(a=a, b=b, o=o, clue=clue)
+            lines.append((name, said, b) if name == a and a != b else (name, said))
             if name in unheard:
                 unheard.remove(name)
 

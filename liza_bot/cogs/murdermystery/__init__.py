@@ -22,7 +22,7 @@ from .styles import Styles
 log = logging.getLogger("murdermystery")
 
 CHANNEL_ID = 1581479814643195934
-CLEANUP_DELAY = 20         # seconds to read the ending before the story is deleted
+CLEANUP_DELAY = 45         # seconds to read the ending before the story is deleted
 MIN_VOTE_SECONDS = 15      # an early finish never closes a vote sooner than this
 EARLY_GRACE = 8            # after everyone is ready, wait this long so a late voter can still join in
 MIN_DISCUSS_SECONDS = 8    # a skipped discussion never ends sooner than this

@@ -231,3 +231,11 @@ CLUE_FOLLOW = [
 CLUE_NOBODY = [
     'None of us here even matches "{clue}". That clue must be wrong.',
 ]
+
+# Which lines above point a finger, for the end-of-game accuser rankings.
+# One entry per SUSPECT scene, in order: {line number (from 0): who that line accuses}
+_ACCUSING = [
+    {0: "b", 2: "b"}, {0: "b", 2: "a"}, {0: "b"}, {2: "a"}, {0: "b"}, {0: "b"}, {0: "b", 2: "a"},
+    {2: "b"}, {0: "b", 3: "a"}, {0: "b"}, {}, {1: "Addison"}, {1: "Kate"}, {1: "Gabe"}, {2: "Ella"},
+]
+ACCUSES = {scene[0][1]: marks for scene, marks in zip(SUSPECT, _ACCUSING)}

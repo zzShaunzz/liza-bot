@@ -70,6 +70,7 @@ class Game:
         self.to_clue = []                    # item categories still to get a clue this time round
         self.newest = None                   # the clue given last
         self.clues = []                      # {"key", "choice", "text", "true", "judged", "detective"}
+        self.accusations = []                # (accuser, accused) from every conversation shown
         self.players = {}                    # user_id -> {"correct", "votes", "first"}
         self.participants = set()            # members who joined or talked: a vote waits for them
 
@@ -234,7 +235,8 @@ class Game:
     async def show_talk(self, accusing, lines):
         """Post a finished conversation under its heading."""
         await self.io.say("### 🗯️ Who did it?" if accusing else "### 💬 Cousin chatter")
-        await self.io.dialogue(lines)
+        self.accusations += [(line[0], line[2]) for line in lines if len(line) > 2]
+        await self.io.dialogue([line[:2] for line in lines])
         await self.pause(SECTION_DELAY)
 
     # ---- main loop ----
@@ -350,6 +352,7 @@ class Game:
                     f"{DIVIDER}\n## 🎉 Case closed!\n{self.io.tag(chosen)} **was the murderer!** "
                     f"Great detective work, {winners}\n\n{self.cast_reveal()}"
                 )
+                await self.case_review()
                 return True
             if chosen:
                 role = self.remove(chosen, f"wrongly voted out, round {number}")
@@ -377,12 +380,50 @@ class Game:
             f"{DIVIDER}\n## 🩸 The murderer wins\nOnly {len(self.alive)} remain. It was "
             f"{self.io.tag(self.murderer)} all along!\n\n{self.cast_reveal()}"
         )
+        await self.case_review()
         return False
 
     def cast_reveal(self):
         return (f"🔪 Murderer: {self.io.tag(self.murderer)}\n"
                 f"🕵️ Detective: {self.io.tag(self.detective)}\n"
                 f"🩺 Medic: {self.io.tag(self.medic)}")
+
+    def evidence(self):
+        """Every clue from the game that really did point at the murderer."""
+        true = [c["text"] for c in self.clues if c["true"]]
+        wrong = len(self.clues) - len(true)
+        text = f"### 🔍 The evidence against {self.io.tag(self.murderer)}\n"
+        text += "\n".join(f"✅ {t}" for t in true) or "None of the clues this game were true."
+        if wrong:
+            text += f"\n-# {wrong} other clue{'s were' if wrong > 1 else ' was'} false."
+        return text
+
+    def accuser_ranking(self):
+        """How often each character's finger-pointing landed on the murderer."""
+        tally = {}
+        for accuser, accused in self.accusations:
+            if accuser != self.murderer:         # the murderer is only ever deflecting
+                right, total = tally.get(accuser, (0, 0))
+                tally[accuser] = (right + (accused == self.murderer), total + 1)
+        text = "### 🏆 Accuser rankings\n"
+        if not tally:
+            return text + "Nobody innocent pointed a finger this game."
+        ranked = sorted(tally, key=lambda n: (-tally[n][0] / tally[n][1], -tally[n][0], tally[n][1]))
+        score = lambda n: tally[n][0] / tally[n][1]
+        best, worst = score(ranked[0]), score(ranked[-1])
+        for name in ranked:
+            right, total = tally[name]
+            mark = "🥇" if best and score(name) == best else "🙈" if score(name) == worst else "•"
+            text += f"{mark} {self.io.tag(name)}: {right} of {total} on target\n"
+        quiet = [n for n in NAMES if n not in tally and n != self.murderer]
+        if quiet:
+            text += f"-# Never accused anyone: {', '.join(quiet)}\n"
+        return text + "-# 🥇 best accuser · 🙈 least accurate"
+
+    async def case_review(self):
+        """Shown with the reveal, then cleared away with the rest of the story."""
+        await self.io.say(self.evidence())
+        await self.io.say(self.accuser_ranking())
 
     def results(self):
         return {u: (r["correct"], r["votes"]) for u, r in self.players.items()}
