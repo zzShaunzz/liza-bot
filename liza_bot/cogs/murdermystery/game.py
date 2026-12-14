@@ -5,7 +5,7 @@ import random
 import re
 from collections import Counter
 
-from .cast import FEATURES, FEATURES_PER_GAME, NAMES
+from .cast import FEATURES, FEATURES_PER_GAME, NAMES, pronouns
 
 # ---- Settings you can change ----------------------------------------------
 VOTE_SECONDS = 30      # how long players have to vote each round
@@ -18,6 +18,8 @@ LUCK_ACCURACY = 0.5    # chance a clue is true after the detective is gone
 REVEAL_EVERY = 2       # after the detective is gone, clues are checked in batches of this size
 INTRO_DELAY = 2.5      # seconds to read each intro message; longer messages wait a little extra
 MAX_WAIT = 15          # longest players wait on the AI before the backup lines are used
+RULE_PACE = 1.6        # seconds between lines as the rules appear
+ROW_PACE = 1.0         # seconds between lines as the item key and suspects appear
 DIVIDER = "━━━━━━━━━━━━━━━━━━━━━━"   # line drawn between rounds and before the verdict
 # ----------------------------------------------------------------------------
 
@@ -137,7 +139,7 @@ class Game:
         # One innocent is crossed off per true clue, but at least one always stays beside the murderer.
         removed = set(self.rng.sample(innocents, max(0, min(right, len(innocents) - 1))))
         shortlist = [n for n in NAMES if n in self.alive and n not in removed]
-        checked = "\n".join(self.verdict(c) for c in mine) or "They had not found any clues yet."
+        checked = "\n".join(self.verdict(c) for c in mine) or f"{pronouns(self.detective)['he'].title()} had not found any clues yet."
         return (f"### 🕵️ The detective's case file\n{checked}\n\n"
                 f"**Suspect shortlist** ({right} true clue{'' if right == 1 else 's'}, "
                 f"the murderer is one of these):\n" + "\n".join(self.io.tag(n) for n in shortlist))
@@ -232,6 +234,14 @@ class Game:
         self.pending.cancel()
         return self.backup()
 
+    async def unfold(self, header, rows, pace):
+        """Post a section a line at a time, so it doesn't all land at once."""
+        reveal = getattr(self.io, "reveal_rows", None)
+        if reveal:
+            await reveal(header, rows, self.pause, pace)
+        else:
+            await self.io.say("\n".join([header, *rows]))
+
     async def show_talk(self, accusing, lines):
         """Post a finished conversation under its heading."""
         await self.io.say("### 🗯️ Who did it?" if accusing else "### 💬 Cousin chatter")
@@ -259,22 +269,26 @@ class Game:
         else:
             await self.io.say(f"{header}\n{setting}")
         await self.pause(INTRO_DELAY - 1)
-        await self.io.say(
-            f"{DIVIDER}\n### 📖 How to play\n"
-            "🔪 One cousin is secretly the murderer\n"
-            "🕵️ One is secretly the **detective**: their clues are right about 3 times in 4\n"
-            "🩺 One is secretly the **medic**: each night they protect someone, maybe themselves\n"
-            "🔎 Match the clues to people's items\n"
-            "⚠️ **If the detective dies, new clues are only 50/50**\n"
-            "🗳️ More than half the votes sends someone out\n"
-            "⭐ Every correct vote earns you a point\n"
-            f"🩸 The murderer wins if only {FINAL_ALIVE} cousins are left, murderer included"
+        await self.unfold(
+            f"{DIVIDER}\n### 📖 How to play",
+            [
+                "🔪 One cousin is secretly the murderer",
+                "🕵️ One is secretly the **detective**, whose clues are right about 3 times in 4",
+                "🩺 One is secretly the **medic**, who protects one cousin each night (it can be the medic)",
+                "🔎 Match the clues to people's items",
+                "⚠️ **If the detective dies, new clues are only 50/50**",
+                "🗳️ More than half the votes sends someone out",
+                "⭐ Every correct vote earns you a point",
+                f"🩸 The murderer wins if only {FINAL_ALIVE} cousins are left, murderer included",
+            ],
+            RULE_PACE,
         )
         join = getattr(self.io, "open_join", None)
         if join:                                     # a button so the vote knows who is playing
             await join()
-        await self.pause(INTRO_DELAY + 2)
-        await self.io.say(f"{DIVIDER}\n### 🧾 The suspects\n" + self.roster())
+        await self.pause(INTRO_DELAY)
+        # The key appears first, then the cousins one at a time.
+        await self.unfold(f"{DIVIDER}\n### 🧾 The suspects", self.roster().split("\n"), ROW_PACE)
         await self.pause(INTRO_DELAY + 2)
         for number in itertools.count(1):
             await self.pause(SECTION_DELAY)
@@ -289,17 +303,17 @@ class Game:
             night = "### 🌑 The lights go out...\n"
             if saved:
                 story = await self.story.rescue(victim)
-                outcome = f"🛡️ {self.io.tag(victim)} was attacked, but **the medic saved them!** Nobody dies."
+                outcome = f"🛡️ {self.io.tag(victim)} was attacked, but **the medic saved {pronouns(victim)['him']}!** Nobody dies."
                 role = None
             else:
                 story = await self.story.murder(victim, setting)
                 role = self.remove(victim, f"murdered, round {number}")
                 outcome = f"💀 {self.io.tag(victim)} is dead."
                 if role:
-                    outcome += f"\n🎭 They were the **{role}**!"
+                    outcome += f"\n🎭 {pronouns(victim)['he'].title()} was the **{role}**!"
             night += f"*{' '.join(story.split())}*\n\n"
             if shield:
-                night += f"🩺 The medic protected {self.io.tag(shield)} tonight.\n"
+                night += f"🩺 The medic protected {self.io.tag(shield)} tonight.\n{DIVIDER}\n"
             night += outcome
 
             report = check = clue = None
@@ -312,7 +326,7 @@ class Game:
             # The talk about tonight is written while players read the first conversation.
             # It stands on its own, so it doesn't continue the pre-murder banter.
             event = ("saved" if saved else "murdered", victim)
-            happened = (f"{victim} was just attacked, but the medic saved them." if saved
+            happened = (f"{victim} was just attacked, but the medic saved {pronouns(victim)['him']}." if saved
                         else f"{victim} was just murdered.")
             if len(self.alive) > FINAL_ALIVE:
                 self.pending = asyncio.create_task(self.write_talk(
@@ -360,7 +374,7 @@ class Game:
                     chosen, f"{chosen} was just voted out, and turned out to be innocent."
                 )
                 event = ("voted_out", chosen)
-                unmasked = f"\n🎭 They were the **{role}**!" if role else ""
+                unmasked = f"\n🎭 {pronouns(chosen)['he'].title()} was the **{role}**!" if role else ""
                 await self.io.say(f"### 🗳️ Votes\n{tally}\n\n{self.io.tag(chosen)} is thrown out... **and was innocent.** 😬{unmasked}")
                 if len(self.alive) <= FINAL_ALIVE:
                     break

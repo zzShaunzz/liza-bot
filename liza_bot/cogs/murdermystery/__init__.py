@@ -262,6 +262,30 @@ class ChannelIO:
                 break
         self.transcript.append(f"{header}\n{' '.join(sentences)}"[:2000])
 
+    async def reveal_rows(self, header, rows, pause, pace):
+        """Post a section, then add to it a line at a time by editing it."""
+        allowed = discord.AllowedMentions.none()
+        full = "\n".join([header, *rows])[:2000]
+        message = None
+        for count, row in enumerate(rows, 1):
+            if not row.strip():
+                continue                                    # a blank line appears with the next one
+            text = "\n".join([header, *rows[:count]])[:2000]
+            try:
+                if message is None:
+                    message = await self.channel.send(text, allowed_mentions=allowed)
+                    self.story_messages.append(message)
+                else:
+                    await message.edit(content=text)
+            except discord.HTTPException:
+                if message is None:
+                    raise
+                await message.edit(content=full)            # show the rest in one go
+                break
+            if count < len(rows):
+                await pause(pace)
+        self.transcript.append(full)
+
     async def final(self, text):
         self.verdict = self.verdict or text
         await self.say(text, keep=True)

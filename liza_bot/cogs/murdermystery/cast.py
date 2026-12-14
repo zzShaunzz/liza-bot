@@ -14,6 +14,15 @@ CHARACTERS = [
     ("Nico", "sips_milk", "wildcard, humorous, well-spirited", 13, "Muy", "youngest brother"),
 ]
 
+FEMALE = {"Addison", "Jill", "Kate", "Vivian", "Ella"}     # everyone else is male
+
+
+def pronouns(name):
+    """{"he": "she", "him": "her", "his": "her"} for a girl, the male forms otherwise."""
+    he, him, his = ("she", "her", "her") if name in FEMALE else ("he", "him", "his")
+    return {"he": he, "him": him, "his": his}
+
+
 NAMES = [c[0] for c in CHARACTERS]
 EMOJI = {c[0]: c[1] for c in CHARACTERS}
 

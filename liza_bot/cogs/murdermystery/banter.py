@@ -3,6 +3,7 @@
 Each scene is one short exchange where every line answers the one before it.
 In scenes, a, b, c and d stand for four different cousins, and {a} is a's name.
 A scene written with real names only plays when all of those cousins are still in the game.
+{v_he}, {v_him} and {v_his} become the right words for the person who just left (he or she, and so on).
 To add your own, copy a scene and change the lines.
 """
 
@@ -100,7 +101,7 @@ AGREE = [
 # ---- Right after something happens. {v} is who just left the game. ----------
 REACTIONS = {
     "murdered": [
-        [("a", "No. {v} was just here. I was literally talking to them."),
+        [("a", "No. {v} was just here. I was literally talking to {v_him}."),
          ("b", "I know, {a}. Come sit by me, okay?")],
         [("a", "{v}?! This isn't a joke anymore."),
          ("b", "Nobody's laughing, {a}. Everybody stay where we can see you.")],
@@ -112,12 +113,12 @@ REACTIONS = {
          ("b", "Me too, {a}. But panicking helps the murderer.")],
         [("a", "{v} still owed me five dollars."),
          ("b", "Seriously, {a}? Now?"),
-         ("a", "I cope with jokes, {b}. I'm going to miss them.")],
+         ("a", "I cope with jokes, {b}. I'm going to miss {v_him}.")],
     ],
     "saved": [
         [("a", "{v}! You're shaking. Are you okay?"),
          ("v", "Barely, {a}. Somebody came for me, and somebody else saved me."),
-         ("a", "Whoever the medic is, I owe them one.")],
+         ("a", "Whoever the medic is, thank you.")],
         [("a", "Wait, {v} made it?"),
          ("v", "Don't sound so surprised, {a}."),
          ("a", "I'm relieved, {v}! Surprised and relieved.")],
@@ -128,8 +129,8 @@ REACTIONS = {
          ("v", "I know, {a}. Stay next to me from now on.")],
     ],
     "voted_out": [
-        [("a", "We sent {v} away and they were innocent."),
-         ("b", "Don't remind me, {a}. I still see their face.")],
+        [("a", "We sent {v} away and {v_he} was innocent."),
+         ("b", "Don't remind me, {a}. I still see {v_his} face.")],
         [("a", "I was so sure about {v}."),
          ("b", "That's the problem, {a}. Someone wanted us sure.")],
         [("a", "We owe {v} the biggest apology ever."),

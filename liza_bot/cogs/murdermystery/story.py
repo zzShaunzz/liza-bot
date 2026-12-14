@@ -12,7 +12,7 @@ from cogs.openrouter import AIError, chat
 
 from .banter import (ACCUSES, AGREE, BANTER, CLUE_ACCUSE, CLUE_DEFEND_ALONE, CLUE_DEFEND_SHARED,
                      CLUE_FOLLOW, CLUE_NOBODY, REACTIONS, SUSPECT)
-from .cast import CHARACTERS, NAMES
+from .cast import CHARACTERS, FEMALE, NAMES, pronouns
 
 log = logging.getLogger("story")
 
@@ -21,7 +21,7 @@ FAMILIES = sorted({c[4] for c in CHARACTERS})
 MODEL = os.getenv("CLAUDE_MODEL", "claude-haiku-5-5")
 
 CAST_SHEET = "\n".join(
-    f"- {n}: {traits}. Age {age}, {family} family, {role}."
+    f"- {n} ({'female, she/her' if n in FEMALE else 'male, he/him'}): {traits}. Age {age}, {family} family, {role}."
     for n, _, traits, age, family, role in CHARACTERS
 )
 
@@ -33,6 +33,7 @@ Rules:
 - Keep it cartoonish and all-ages: no blood, gore, weapons used realistically, or romance.
 - Never state or decide who the murderer is. You do not know.
 - Only use facts given to you. Do not invent new physical evidence.
+- Get genders right: he/him for the boys, she/her for the girls. Never call a named cousin "they" or "them".
 - Every line must be short and sound like that character. No emojis, no markdown."""
 
 
@@ -131,7 +132,7 @@ class Story:
         return f"{victim} {self._fresh(DEATHS)}. The room goes very, very quiet."
 
     async def rescue(self, victim):
-        return f"{victim} {self._fresh(RESCUES)}."
+        return f"{victim} {self._fresh(RESCUES).format(**pronouns(victim))}."
 
     @staticmethod
     def parse(text, speakers):
@@ -207,6 +208,8 @@ class Story:
         """Backup conversation, stitched from scenes that haven't been used recently."""
         unheard = random.sample(speakers, len(speakers))
         lines = []
+        gone = event[1] if event else None
+        words = {f"v_{form}": word for form, word in pronouns(gone).items()}    # {v_he}, {v_him}, {v_his}
 
         def play(scenes, victim=None, **extra):
             """Cast one scene, preferring people who haven't spoken yet. Role "v" is the victim."""
@@ -234,7 +237,7 @@ class Story:
                 name = cast[who]
                 target = marks.get(number)
                 target = cast.get(target, target)
-                said = text.format(**{**extra, **cast})
+                said = text.format(**{**words, **extra, **cast})
                 lines.append((name, said, target) if target in speakers and target != name else (name, said))
                 if name in unheard:
                     unheard.remove(name)
@@ -290,11 +293,11 @@ TOPICS = [
 ]
 
 RESCUES = [
-    "was about to be flattened by a falling bookshelf when someone yanked them clear",
+    "was about to be flattened by a falling bookshelf when someone yanked {him} clear",
     "reached for a suspiciously fizzy soda, and it was slapped away just in time",
-    "was getting wrapped up in fairy lights when someone snipped them free",
+    "was getting wrapped up in fairy lights when someone snipped {him} free",
     "stepped toward a booby-trapped staircase and was pulled back by the collar",
-    "heard footsteps behind them, then a shout, and the attacker fled into the dark",
+    "heard footsteps behind {him}, then a shout, and the attacker fled into the dark",
 ]
 
 DEATHS = [
