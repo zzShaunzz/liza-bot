@@ -106,6 +106,14 @@ class Story:
             log.exception("AI request failed; using scripted text")
             return None
 
+    def title(self, taken=()):
+        """A name for this game that no logged or recent game has had."""
+        names = [f"The {adjective} {noun}" for adjective in ADJECTIVES for noun in MYSTERIES]
+        unused = [n for n in names if n not in taken and f"title: {n}" not in self.used]
+        choice = random.choice(unused or names)
+        self._remember(f"title: {choice}")
+        return choice
+
     async def intro(self):
         setting = random.choice([
             "a rainy lake house", "a backyard cookout during a blackout", "a mountain cabin in a snowstorm",
@@ -298,6 +306,18 @@ RESCUES = [
     "was getting wrapped up in fairy lights when someone snipped {him} free",
     "stepped toward a booby-trapped staircase and was pulled back by the collar",
     "heard footsteps behind {him}, then a shout, and the attacker fled into the dark",
+]
+
+ADJECTIVES = [
+    "Soggy", "Midnight", "Sticky", "Vanishing", "Suspicious", "Frozen", "Crooked", "Whispering", "Missing",
+    "Crunchy", "Flickering", "Forbidden", "Spicy", "Haunted", "Sneaky", "Tangled", "Fizzy", "Silent",
+    "Stormy", "Cursed", "Glittery", "Rusty", "Sleepy", "Howling",
+]
+MYSTERIES = [
+    "Lumpia Affair", "Marshmallow Incident", "Karaoke Conspiracy", "Blanket Fort Betrayal", "Snack Heist",
+    "Board Game Feud", "Flashlight Enigma", "Slipper Scandal", "Rice Cooker Riddle", "Couch Cushion Caper",
+    "Sleepover Secret", "Porch Light Puzzle", "Charades Cover-Up", "Cocoa Catastrophe", "Charger Crisis",
+    "Group Chat Mystery", "Leftovers Plot", "Pillow Fight Files",
 ]
 
 DEATHS = [

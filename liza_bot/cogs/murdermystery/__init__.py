@@ -13,7 +13,7 @@ from cogs.openrouter import AIError, chat
 
 from .cast import EMOJI
 from .game import LINE_DELAY, Game
-from .history import LogView, clear_old_games, delete_all, outcome, read_past_results
+from .history import LogView, clear_old_games, delete_all, outcome, read_past_results, title_of
 from .lock import ChatLock, recover
 from .scores import Scores
 from .story import SYSTEM, Story
@@ -481,7 +481,10 @@ class MurderMystery(commands.Cog):
             if not await io.lock.engage():
                 await io.say("⚠️ I couldn't lock this channel (I need **Manage Permissions** here), "
                              "so please keep chat quiet while the game runs.")
-            game = Game(io, self.story, styles=self.chat_styles(channel.guild), avoid=self.last_features)
+            guild = channel.guild.id
+            taken = {title_of(self.scores.log(guild, number)) for number, _, _ in self.scores.recent_logs(guild, 200)}
+            game = Game(io, self.story, styles=self.chat_styles(channel.guild), avoid=self.last_features,
+                        taken=taken)
             self.last_features = game.features
             await game.run()
             self.scores.add_game(channel.guild.id, game.results())

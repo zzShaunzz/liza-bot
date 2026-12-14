@@ -81,6 +81,12 @@ async def clear_old_games(channel, me, scores, limit=3000):
     return await delete_all(story)
 
 
+def title_of(transcript):
+    """The game's name, from its opening message. Older games didn't have one."""
+    found = re.search(r"^# 🔪 Murder Mystery\n## (.+)$", "\n".join(transcript[:3]), re.MULTILINE)
+    return found.group(1).strip() if found else None
+
+
 def outcome(verdict):
     return "Murderer caught" if "Case closed!" in verdict else "Murderer won"
 
@@ -103,11 +109,13 @@ class LogView(discord.ui.View):
         super().__init__(timeout=600)
         self.scores, self.guild = scores, guild
         self.pages, self.page, self.title = [], 0, ""
+        self.names = {number: title_of(scores.log(guild, number)) or f"Game #{number}" for number, _, _ in games}
         self.menu = discord.ui.Select(
             placeholder="Choose a game...",
             options=[
-                discord.SelectOption(label=f"Game #{number}: {result}"[:100], value=str(number),
-                                     description=discord.utils.utcnow().fromtimestamp(ended).strftime("%b %d, %Y"))
+                discord.SelectOption(
+                    label=f"#{number} {self.names[number]}"[:100], value=str(number),
+                    description=f"{result} · {discord.utils.utcnow().fromtimestamp(ended):%b %d, %Y}")
                 for number, ended, result in games
             ],
         )
@@ -132,7 +140,7 @@ class LogView(discord.ui.View):
     async def choose(self, interaction):
         number = int(self.menu.values[0])
         self.pages = pages(self.scores.log(self.guild, number)) or ["(empty)"]
-        self.page, self.title = 0, f"Game #{number}"
+        self.page, self.title = 0, f"#{number} {self.names[number]}"
         await self.show(interaction)
 
     async def previous(self, interaction):

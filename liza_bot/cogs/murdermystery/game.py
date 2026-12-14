@@ -17,6 +17,7 @@ DETECTIVE_ACCURACY = 0.75   # chance a clue is true while the detective is alive
 LUCK_ACCURACY = 0.5    # chance a clue is true after the detective is gone
 REVEAL_EVERY = 2       # after the detective is gone, clues are checked in batches of this size
 INTRO_DELAY = 2.5      # seconds to read each intro message; longer messages wait a little extra
+JOIN_WAIT = 12         # seconds to press "I'm playing" before the suspects appear
 MAX_WAIT = 15          # longest players wait on the AI before the backup lines are used
 RULE_PACE = 1.6        # seconds between lines as the rules appear
 ROW_PACE = 1.0         # seconds between lines as the item key and suspects appear
@@ -54,9 +55,10 @@ class Game:
       vote(alive, seconds, expected) -> {user_id: name}   (expected: people who must vote before it can end early)
     """
 
-    def __init__(self, io, story, rng=None, pause=asyncio.sleep, styles=None, avoid=()):
+    def __init__(self, io, story, rng=None, pause=asyncio.sleep, styles=None, avoid=(), taken=()):
         self.io, self.story, self.pause = io, story, pause
         self.styles = styles or {}
+        self.taken = taken                   # titles of earlier games
         self.rng = rng or random.Random()
         self.alive = list(NAMES)
         self.dead = {}                       # name -> how they left
@@ -262,7 +264,8 @@ class Game:
 
     async def _play(self, setting):
         # The intro arrives in short pieces, with a pause after each so it can be read.
-        header = f"{DIVIDER}\n# 🔪 Murder Mystery"
+        self.title = self.story.title(self.taken)
+        header = f"{DIVIDER}\n# 🔪 Murder Mystery\n## {self.title}"
         reveal = getattr(self.io, "reveal", None)
         if reveal:                                   # shown a sentence at a time, so it reads at a natural pace
             await reveal(header, setting, self.pause)
@@ -286,7 +289,7 @@ class Game:
         join = getattr(self.io, "open_join", None)
         if join:                                     # a button so the vote knows who is playing
             await join()
-        await self.pause(INTRO_DELAY)
+        await self.pause(JOIN_WAIT if join else INTRO_DELAY)
         # The key appears first, then the cousins one at a time.
         await self.unfold(f"{DIVIDER}\n### 🧾 The suspects", self.roster().split("\n"), ROW_PACE)
         await self.pause(INTRO_DELAY + 2)
