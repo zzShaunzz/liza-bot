@@ -13,13 +13,13 @@ from cogs.openrouter import AIError, chat
 
 from .cast import EMOJI, NAMES
 from .game import DIVIDER, LINE_DELAY, ROW_PACE, Game
-from .guide import guide_pages
+from .guide import GuideView, guide_pages
 from .history import LogView, clear_old_games, delete_all, outcome, read_past_results, title_of
 from .lock import ChatLock, recover
 from .scores import Scores
 from .story import SYSTEM, Story
 from .styles import Styles
-from .tell_browser import tells_button
+from .tell_browser import server_emojis, tells_button
 
 log = logging.getLogger("murdermystery")
 
@@ -93,7 +93,7 @@ class VoteView(discord.ui.View):
 
         skip.callback = pressed
         self.add_item(skip)
-        self.add_item(tells_button(list(alive)))
+        self.add_item(tells_button(list(alive), emojis))
 
     def everyone_ready(self):
         """Every voter pressed ⏩, and so did every player who voted in earlier rounds."""
@@ -131,7 +131,7 @@ class VoteView(discord.ui.View):
 class DiscussView(discord.ui.View):
     """The short discussion before each vote. It can be skipped, but never over someone who is still talking."""
 
-    def __init__(self, expected=(), alive=()):
+    def __init__(self, expected=(), alive=(), emojis=None):
         super().__init__(timeout=None)
         self.expected = set(expected)   # starters, joined players, earlier voters, and anyone who talks this round
         self.pressed = set()
@@ -158,7 +158,7 @@ class DiscussView(discord.ui.View):
 
         skip.callback = pressed
         self.add_item(skip)
-        self.add_item(tells_button(list(alive)))
+        self.add_item(tells_button(list(alive), emojis))
 
     def everyone_ready(self):
         return bool(self.pressed) and self.expected <= self.pressed
@@ -231,12 +231,9 @@ class ChannelIO:
         self.story_messages = []    # deleted when the game ends
         self.transcript = []        # everything said, for /mmgamelogs
         self.verdict = ""
-        self.emojis = {}
-        server = {e.name.lower(): e for e in channel.guild.emojis}
+        self.emojis = server_emojis(channel.guild)
         for name, wanted in EMOJI.items():
-            if wanted.lower() in server:
-                self.emojis[name] = server[wanted.lower()]
-            else:
+            if name not in self.emojis:
                 log.warning("Server emoji :%s: not found", wanted)
 
     def tag(self, name):
@@ -333,7 +330,7 @@ class ChannelIO:
     async def discuss(self, seconds, expected=()):
         """Open the chat for a short member discussion, then close it again. Returns everyone who has talked so far."""
         expected = set(expected) | self.joined | ({self.starter} if self.starter else set())
-        view = DiscussView(expected, self.alive)
+        view = DiscussView(expected, self.alive, self.emojis)
         closes = int(discord.utils.utcnow().timestamp()) + seconds
         text = (f"{DIVIDER}\n🗣️ **Discussion time!** Chat is open until <t:{closes}:R>. Talk it over before the vote. "
                 "Skipping needs everyone who has joined or spoken to press ⏩.")
@@ -602,10 +599,8 @@ class MurderMystery(commands.Cog):
     @app_commands.command(name="mmguide", description="How to play the murder mystery")
     @app_commands.guild_only()
     async def mmguide(self, interaction: discord.Interaction):
-        first, *rest = [discord.Embed(title=title, description=text) for title, text in guide_pages(CHANNEL_ID)]
-        await interaction.response.send_message(embed=first, ephemeral=True)
-        for embed in rest:
-            await interaction.followup.send(embed=embed, ephemeral=True)
+        view = GuideView(guide_pages(CHANNEL_ID, server_emojis(interaction.guild)))
+        await interaction.response.send_message(embed=view.embed(), view=view, ephemeral=True)
 
     @app_commands.command(name="mmgamelogs", description="Read past murder mystery games")
     @app_commands.guild_only()

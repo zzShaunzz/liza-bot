@@ -1,11 +1,14 @@
 """The text shown by /mmguide. The numbers come from the game's settings, so they stay correct."""
+import discord
+
 from .cast import NAMES
 from .game import DETECTIVE_ACCURACY, DISCUSS_SECONDS, FINAL_ALIVE, LUCK_ACCURACY, VOTE_SECONDS
+from .tell_browser import named
 from .tells import TELLS
 
 
-def guide_pages(channel_id):
-    """[(title, text)], one per embed."""
+def guide_pages(channel_id, emojis=None):
+    """[(title, text)], one per page."""
     how = f"""Ten cousins, one secret murderer. Work out who it is before it's too late.
 
 **Start** with `/murdermystery` in <#{channel_id}>, then press 🙋 **I'm playing**.
@@ -35,5 +38,41 @@ Press **🎭 Review tells** before any vote to look through the murderer habits.
 **Commands:** `/stopmm` ends a game early. `/mmgamelogs` replays past games."""
     tells = ("The murderer has a habit they only have while they're the murderer. The cousins don't know "
              "about these, but you can use them.\n\n"
-             + "\n".join(f"**{n}:** {TELLS[n]}" for n in NAMES))
+             + "\n\n".join(f"{named(n, emojis or {})}: {TELLS[n]}" for n in NAMES))
     return [("📖 How to play", how), ("🔎 Clues and roles", clues), ("🎭 Murderer tells", tells)]
+
+
+class GuideView(discord.ui.View):
+    """The guide as one message, with arrows to turn the pages."""
+
+    def __init__(self, pages):
+        super().__init__(timeout=600)
+        self.pages, self.page = pages, 0
+        self.back = discord.ui.Button(emoji="⬅", style=discord.ButtonStyle.secondary)
+        self.forward = discord.ui.Button(emoji="➡", style=discord.ButtonStyle.secondary)
+        self.back.callback = self.previous
+        self.forward.callback = self.following
+        self.add_item(self.back)
+        self.add_item(self.forward)
+        self.update()
+
+    def update(self):
+        self.back.disabled = self.page == 0
+        self.forward.disabled = self.page == len(self.pages) - 1
+
+    def embed(self):
+        title, text = self.pages[self.page]
+        embed = discord.Embed(title=title, description=text)
+        embed.set_footer(text=f"Page {self.page + 1} of {len(self.pages)}")
+        return embed
+
+    async def turn(self, interaction, step):
+        self.page = max(0, min(self.page + step, len(self.pages) - 1))
+        self.update()
+        await interaction.response.edit_message(embed=self.embed(), view=self)
+
+    async def previous(self, interaction):
+        await self.turn(interaction, -1)
+
+    async def following(self, interaction):
+        await self.turn(interaction, 1)
