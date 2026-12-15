@@ -447,7 +447,7 @@ class Game:
                     outcome += f"\n🎭 {pronouns(victim)['he'].title()} was the **{role}**!"
             # The medic's choice comes first, so the story that follows doesn't give it away.
             night = [f"🩺 The medic protected {self.io.tag(shield)} tonight.", DIVIDER] if shield else []
-            night += [f"*{' '.join(story.split())}*", "", *outcome.split("\n")]
+            night += [f"*{' '.join(story.split())}*", "", DIVIDER, *outcome.split("\n")]
 
             report = check = clue = None
             if role == "detective":
@@ -456,7 +456,7 @@ class Game:
                 clue = self.next_clue()
                 lead = ("🕵️ **The detective found this clue:**" if self.newest["detective"]
                         else "🔎 **A clue has been found:**")
-                night += ["", DIVIDER, f"{lead} {clue}"]
+                night += ["", f"{lead} {clue}"]
                 check = self.check_clues()
             # The talk about tonight is written while players read the first conversation.
             # It stands on its own, so it doesn't continue the pre-murder banter.
