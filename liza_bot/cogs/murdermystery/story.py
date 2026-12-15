@@ -10,8 +10,8 @@ import re
 
 from cogs.openrouter import AIError, chat
 
-from .banter import (AGREE, AGREEING, BANTER, CLUE_REASONS, COMEBACKS, DEFENCES, OPENERS,
-                     REACTIONS, REASONS, THOUGHTS)
+from .banter import (AGREEING, CLUE_REASONS, COMEBACKS, DEFENCES, OPENERS, PIVOTS, REACTIONS,
+                     REASONS, THOUGHTS, TOPICS)
 from .cast import CHARACTERS, FEATURES, FEMALE, NAMES, pronouns
 from .tells import quiet_unless_spoken_to
 
@@ -202,7 +202,7 @@ class Story:
         note = f"{quiet} is silent unless the line right before says {quiet}'s name.\n" if quiet else ""
         if plan is None:
             task = ("Nobody has died yet. Do not mention murder, deaths, suspects, clues or anyone's belongings. "
-                    f"They catch up, tease each other and make plans. Tonight's main topic: {self._fresh(TOPICS)}. "
+                    f"They catch up, tease each other and make plans. Tonight's main topic: {self._fresh(AI_TOPICS)}. "
                     "Drift naturally to a second topic partway through.")
         else:
             listed = "\n".join(f"{i}. {a} accuses {t}" for i, (a, t) in enumerate(plan, 1))
@@ -270,14 +270,21 @@ class Story:
             for who, text in scene:
                 say(cast[who], text.format(**{**words, "v": victim, **cast}))
 
-        if plan is None:                        # before any murder
-            while len(lines) < 9 and unheard:
-                before = len(lines)
-                play(BANTER)
-                if len(lines) == before:
+        if plan is None:                        # before any murder: three topics, four lines each
+            for round_number in range(3):
+                unused = sorted(TOPICS, key=lambda t: random.random())
+                topic = self._fresh(unused, key=lambda t: f"topic: {t}")
+                people = random.sample(unheard, min(3, len(unheard)))
+                others = [n for n in speakers if n not in people]
+                people += random.sample(others, min(3 - len(people), len(others)))
+                if len(people) < 3:
                     break
-            if unheard and lines and len(lines) < 12:
-                say(unheard[0], self._fresh(AGREE).format(p=lines[-1][0]))
+                cast = dict(zip("abc", people))
+                for part, role in enumerate("abca"):
+                    line = self._fresh(TOPICS[topic][part]).format(**cast)
+                    if part == 0 and round_number:
+                        line = random.choice(PIVOTS) + line
+                    say(cast[role], line)
             return quiet_unless_spoken_to(lines, quiet)
 
         if event:
@@ -319,7 +326,7 @@ class Story:
         return quiet_unless_spoken_to(lines, quiet)
 
 
-TOPICS = [
+AI_TOPICS = [
     "who has to sleep on the floor", "an embarrassing childhood story", "what to cook at midnight",
     "which movie to watch", "school drama", "a family group chat incident", "who cheats at card games",
     "plans for the next holiday", "who has the worst music taste",

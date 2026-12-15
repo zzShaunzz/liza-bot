@@ -82,6 +82,7 @@ class Game:
         self.newest = None                   # the clue given last
         self.clues = []                      # {"key", "choice", "text", "true", "judged", "detective"}
         self.accusations = []                # (accuser, accused) from every conversation shown
+        self.case_file = None                # (checked clues, shortlist), once the detective is gone
         self.players = {}                    # user_id -> {"correct", "votes", "first"}
         self.participants = set()            # members who joined or talked: a vote waits for them
 
@@ -151,9 +152,34 @@ class Game:
         removed = set(self.rng.sample(innocents, max(0, min(right, len(innocents) - 1))))
         shortlist = [n for n in NAMES if n in self.alive and n not in removed]
         checked = "\n".join(self.verdict(c) for c in mine) or f"{pronouns(self.detective)['he'].title()} had not found any clues yet."
+        self.case_file = (checked, shortlist)
+        return self.case_text()
+
+    def case_text(self):
+        """The detective's findings. Anyone on the shortlist who has since left is crossed out."""
+        if not self.case_file:
+            return None
+        checked, shortlist = self.case_file
+        right = checked.count("✅")
+        names = "\n".join(self.io.tag(n) if n in self.alive else f"~~{self.io.tag(n)}~~ (out)" for n in shortlist)
         return (f"### 🕵️ The detective's case file\n{checked}\n\n"
                 f"**Suspect shortlist** ({right} true clue{'' if right == 1 else 's'}, "
-                f"the murderer is one of these):\n" + "\n".join(self.io.tag(n) for n in shortlist))
+                f"the murderer is one of these):\n{names}")
+
+    def accusation_list(self):
+        """Everyone who has pointed a finger so far, and at whom."""
+        table = {}
+        for accuser, accused in self.accusations:
+            table.setdefault(accuser, Counter())[accused] += 1
+        rows = []
+        for accuser in (n for n in NAMES if n in table):
+            targets = ", ".join(
+                (name if name in self.alive else f"~~{name}~~") + (f" ×{times}" if times > 1 else "")
+                for name, times in table[accuser].items())
+            gone = "" if accuser in self.alive else " 💀"
+            rows.append(f"{self.io.tag(accuser)}{gone} → {targets}")
+        note = ["-# 💀 or crossed out means they're gone"] if self.dead and rows else []
+        return "\n".join(["### 👉 Who has accused who", *(rows or ["• Nobody has accused anyone yet"]), *note])
 
     def remove(self, name, how):
         """Take a character out. Returns the role to announce, if they had one."""
@@ -373,7 +399,9 @@ class Game:
                 report = self.detective_report()
             else:
                 clue = self.next_clue()
-                night += ["", f"🔎 **New clue:** {clue}"]
+                lead = ("🕵️ **The detective found this clue:**" if self.newest["detective"]
+                        else "🔎 **A clue has been found:**")
+                night += ["", f"{lead} {clue}"]
                 check = self.check_clues()
             # The talk about tonight is written while players read the first conversation.
             # It stands on its own, so it doesn't continue the pre-murder banter.
@@ -397,8 +425,11 @@ class Game:
             await self.section("### 🧾 Who's left", self.roster_rows())
             await self.pause(SECTION_DELAY)
             await self.post(self.clue_list())
+            await self.pause(SECTION_DELAY)
+            await self.post(self.accusation_list(), 0.6)
 
-            self.io.alive = list(self.alive)         # for the tells menu
+            self.io.alive = list(self.alive)         # for the buttons on the next two messages
+            self.io.shortlist = self.case_text()
             discuss = getattr(self.io, "discuss", None)
             if discuss:                              # chat opens briefly so members can talk it over
                 self.participants |= set(await discuss(DISCUSS_SECONDS, self.expected()))

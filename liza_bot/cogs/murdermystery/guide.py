@@ -33,7 +33,8 @@ anyone, including the medic or the murderer. If the murderer goes after that cou
 
 Roles are revealed when that cousin leaves, and at the end.
 
-Press **🎭 Review tells** before any vote to look through the murderer habits.
+Before each vote you can see who has accused who, press **🎭 Review tells**, and, once the detective is gone, \
+press **🕵️ Detective's shortlist**.
 
 **Commands:** `/stopmm` ends a game early. `/mmgamelogs` replays past games."""
     tells = ("The murderer has a habit they only have while they're the murderer. The cousins don't know "
