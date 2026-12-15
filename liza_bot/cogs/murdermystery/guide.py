@@ -2,7 +2,7 @@
 import discord
 
 from .cast import NAMES
-from .game import DETECTIVE_ACCURACY, DISCUSS_SECONDS, FINAL_ALIVE, LUCK_ACCURACY, VOTE_SECONDS
+from .game import DISCUSS_SECONDS, FINAL_ALIVE, LUCK_ACCURACY, VOTE_SECONDS
 from .tell_browser import named
 from .tells import TELLS
 
@@ -24,11 +24,12 @@ def guide_pages(channel_id, emojis=None):
 • The murderer wins if only {FINAL_ALIVE} cousins are left, murderer included.
 • Every correct vote earns a point. See `/mmleaderboard`."""
     clues = f"""**Clues** each name one of the murderer's belongings. Compare them with everyone's items.
-⚠️ **Clues are not always accurate.**
+⚠️ **Not every clue is accurate.**
 
-🕵️ **Detective** (secret): while alive, clues come from the detective and are {DETECTIVE_ACCURACY:.0%} accurate. \
-When the detective dies, their clues are confirmed and a suspect shortlist appears. After that, clues are only \
-{LUCK_ACCURACY:.0%} accurate. Clues are only confirmed true or false every two rounds.
+🕵️ **Detective** (secret): while alive, the detective gives a clue every other round, and it is always right. \
+On the rounds in between, the detective is preparing the next one. When the detective dies, their clues are \
+listed and a suspect shortlist appears. After that, a clue comes every round, but it's only {LUCK_ACCURACY:.0%} \
+accurate, and every two rounds the unchecked ones are confirmed true or false.
 
 🩺 **Medic** (secret): protects one cousin each night without knowing who the murderer is, so it can be \
 anyone, including the medic or the murderer. If the murderer goes after that cousin, nobody dies.

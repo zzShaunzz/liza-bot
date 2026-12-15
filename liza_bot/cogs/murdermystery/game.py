@@ -18,9 +18,10 @@ DISCUSS_SECONDS = 30   # members can chat for this long before each vote (they c
 LINE_DELAY = 3.4       # each dialogue line waits up to half of this (higher = slower)
 SECTION_DELAY = 2.0    # pause between sections of a round
 FINAL_ALIVE = 3        # murderer wins when only this many characters are left (murderer included)
-DETECTIVE_ACCURACY = 0.85   # chance a clue is true while the detective is alive
+DETECTIVE_ACCURACY = 1.0    # chance a clue is true while the detective is alive
 LUCK_ACCURACY = 0.5    # chance a clue is true after the detective is gone
 REVEAL_EVERY = 2       # after the detective is gone, clues are checked in batches of this size
+DETECTIVE_EVERY = 2    # while the detective is alive, they give a clue every this many rounds
 INTRO_DELAY = 2.5      # seconds to read each intro message; longer messages wait a little extra
 JOIN_WAIT = 12         # seconds to press "I'm playing" before the suspects appear
 MAX_WAIT = 40          # longest players wait on the AI before the backup lines are used
@@ -28,6 +29,7 @@ RULE_PACE = 1.6        # seconds between lines as the rules appear
 ROW_PACE = 0.9         # seconds between lines as lists appear (cousins arrive two at a time)
 VERDICT_PACE = 2.2     # seconds between lines of the final verdict
 NIGHT_PACE = 2.5       # seconds between beats when the lights go out
+SPACER = "\u200b"                    # an empty-looking line, for a little extra room
 DIVIDER = "━━━━━━━━━━━━━━━━━━━━━━"   # line drawn above every section
 # ----------------------------------------------------------------------------
 
@@ -119,7 +121,7 @@ class Game:
         wordings = [f"{icon} " + fix_articles(w.format(label)) for w in FEATURES[key]["clues"]]
         unused = [w for w in wordings if w not in {c["text"] for c in self.clues}]
         clue = {"key": key, "choice": choice, "label": label, "text": self.rng.choice(unused or wordings),
-                "true": true, "judged": False, "detective": by_detective}
+                "true": true, "judged": by_detective, "detective": by_detective}   # the detective is never wrong
         self.clues.append(clue)
         self.newest = clue
         return clue["text"]
@@ -130,7 +132,7 @@ class Game:
 
     def clue_list(self):
         rows = [self.verdict(c) if c["judged"] else f"• {c['text']}" for c in self.clues]
-        about = ("-# From the detective: right about 85% of the time, checked every two clues" if self.detective in self.alive else
+        about = ("-# From the detective: always right, one every other round" if self.detective in self.alive else
                  "-# Unchecked clues without the detective are 50/50")
         return "### 🔎 Clues so far\n" + about + "\n" + "\n".join(rows or ["• None yet"])
 
@@ -401,13 +403,13 @@ class Game:
             [
                 "**Roles:**",
                 "🔪 One cousin is secretly the murderer",
-                f"🕵️ One is secretly the **detective**, whose clues are right about {DETECTIVE_ACCURACY:.0%} of the time",
+                "🕵️ One is secretly the **detective**, whose clues are always right, but come every other round",
                 "🩺 One is secretly the **medic**, who protects one cousin each night",
                 "",
                 "**Playthrough:**",
                 "🔎 Match the clues to people's items",
-                "⚠️ **Once the detective is gone, new clues are only 50/50**",
-                "🕵️ Clues are only confirmed true or false every two rounds",
+                "⚠️ **Once the detective is gone, a clue comes every round, but it's only 50/50**",
+                "🕵️ Those clues are only confirmed true or false every two rounds",
                 "🗳️ More than half the votes sends someone out",
                 "⭐ Every correct vote earns you a point. You can also vote to skip",
                 "",
@@ -447,11 +449,13 @@ class Game:
                     outcome += f"\n🎭 {pronouns(victim)['he'].title()} was the **{role}**!"
             # The medic's choice comes first, so the story that follows doesn't give it away.
             night = [f"🩺 The medic protected {self.io.tag(shield)} tonight.", DIVIDER] if shield else []
-            night += [f"*{' '.join(story.split())}*", "", DIVIDER, *outcome.split("\n")]
+            night += [f"*{' '.join(story.split())}*", "", SPACER, *outcome.split("\n")]
 
             report = check = clue = None
             if role == "detective":
                 report = self.detective_report()
+            elif self.detective in self.alive and number % DETECTIVE_EVERY == 0:
+                night += ["", "🕵️ **The detective is preparing a clue for next round...**"]
             else:
                 clue = self.next_clue()
                 lead = ("🕵️ **The detective found this clue:**" if self.newest["detective"]

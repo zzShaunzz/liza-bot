@@ -281,7 +281,7 @@ class ChannelIO:
         full = "\n".join([header, *rows])[:2000]
         message = None
         for count, row in enumerate(rows, 1):
-            if not row.strip() or row.startswith("━"):
+            if not row.strip() or row.startswith("━") or row == "\u200b":
                 continue                                    # blank lines and dividers come with the next line
             text = "\n".join([header, *rows[:count]])[:2000]
             try:
