@@ -10,13 +10,43 @@ import re
 
 from cogs.openrouter import AIError, chat
 
-from .banter import (ACCUSES, AGREE, BANTER, CLUE_ACCUSE, CLUE_DEFEND_ALONE, CLUE_DEFEND_SHARED,
-                     CLUE_FOLLOW, CLUE_NOBODY, REACTIONS, SUSPECT)
-from .cast import CHARACTERS, FEMALE, NAMES, pronouns
+from .banter import (AGREE, AGREEING, BANTER, CLUE_REASONS, COMEBACKS, DEFENCES, OPENERS,
+                     REACTIONS, REASONS, THOUGHTS)
+from .cast import CHARACTERS, FEATURES, FEMALE, NAMES, pronouns
+from .tells import quiet_unless_spoken_to
 
 log = logging.getLogger("story")
 
 FAMILIES = sorted({c[4] for c in CHARACTERS})
+ITEMS = [label for feature in FEATURES.values() for _, label in feature["options"]]
+
+
+def readable(text):
+    """False for keyboard mashing, shouting and half-finished lines."""
+    start = text.lstrip("\"'*( ")
+    return bool(start) and (start[0].isupper() or start[0].isdigit()) \
+        and text.rstrip("\"')* ")[-1:] in (".", "!", "?", "…") \
+        and not re.search(r"(.)\1{3,}", text) \
+        and len(re.findall(r"\b[A-Z]{3,}\b", text)) < 2 \
+        and not re.search(r"[bcdfghjklmnpqrstvwxz]{6,}", text, re.IGNORECASE)
+
+
+def usable(lines, plan, required):
+    """The lines worth showing, or None if the conversation should be thrown out."""
+    good = [(n, t) for n, t in lines if readable(t)]
+    if len(good) < 4 or len(lines) - len(good) > 1:
+        return None
+    if plan is None:                      # small talk shouldn't be a list of everyone's items
+        if sum(any(item in t.lower() for item in ITEMS) for _, t in good) >= 3:
+            return None
+        return good
+    said = [(a, t) for a, t in plan if any(n == a and t in line for n, line in good)]
+    if len(said) < len(plan) - 1 or any(pair not in said for pair in required):
+        return None
+    where = [next(i for i, (n, line) in enumerate(good) if n == a and t in line) for a, t in said]
+    if where != sorted(where):            # who speaks first matters for some tells
+        return None
+    return good
 
 MODEL = os.getenv("CLAUDE_MODEL", "claude-haiku-5-5")
 
@@ -34,7 +64,9 @@ Rules:
 - Never state or decide who the murderer is. You do not know.
 - Only use facts given to you. Do not invent new physical evidence.
 - Get genders right: he/him for the boys, she/her for the girls. Never call a named cousin "they" or "them".
-- Every line must be short and sound like that character. No emojis, no markdown."""
+- Every line must be short and sound like that character. No emojis, no markdown.
+- Write plain, everyday English in complete sentences, spelled and punctuated correctly. No keyboard
+  mashing, no ALL CAPS, no dashes, and no private slang or in-jokes."""
 
 
 class Story:
@@ -145,8 +177,6 @@ class Story:
     @staticmethod
     def parse(text, speakers):
         """Read "Name: line" rows, forgiving numbering, bullets, emoji codes and bold names.
-
-        A line tagged [suspects: Name] comes back as (speaker, line, name); the tag is never shown.
         """
         lines = []
         names = {n.lower(): n for n in speakers}
@@ -155,148 +185,145 @@ class Story:
             row = re.sub(r"^\s*(?:\d+[.)]|[-*•>])\s*", "", row)
             name, sep, said = row.partition(":")
             name = names.get(re.sub(r"\(.*?\)", "", name).strip(" *_-\u200b").lower())
-            tag = re.search(r"\[\s*suspects?\s*:?\s*([A-Za-z]+)[^\]]*\]?", said, re.IGNORECASE)
-            if tag:
-                said = said[:tag.start()] + said[tag.end():]
             said = said.strip(" *_\"\u200b")
             if sep and name and said:
-                target = names.get(tag.group(1).lower()) if tag else None
-                lines.append((name, said[:220], target) if target and target != name else (name, said[:220]))
+                said = re.sub(r"\s*\[[^\]]*\]", "", said).replace(" — ", ", ").replace("—", ", ")
+                lines.append((name, said[:220]))
         return lines
 
-    async def discussion(self, speakers, context, suspects_by_speaker=None, event=None, facts=None):
+    async def discussion(self, speakers, context, plan=None, event=None, facts=None, required=(), quiet=None):
         """Return a back-and-forth conversation as [(name, line)].
 
-        suspects_by_speaker is None before the first murder.
-        event is ("murdered" | "voted_out" | "stalemate", name) so the scripted backup can react to it.
+        plan is None before the first murder. Afterwards it lists the accusations to include,
+        as [(accuser, accused)]. required are the ones that must not be left out.
+        event is ("murdered" | "saved" | "voted_out" | "stalemate", name).
         """
         count = max(len(speakers), 6)
-        if suspects_by_speaker is None:
-            task = ("Nobody has died yet. Do not mention murder, deaths or suspects. They catch up, tease "
-                    f"each other and make plans. Tonight's main topic: {self._fresh(TOPICS)}. "
+        note = f"{quiet} is silent unless the line right before says {quiet}'s name.\n" if quiet else ""
+        if plan is None:
+            task = ("Nobody has died yet. Do not mention murder, deaths, suspects, clues or anyone's belongings. "
+                    f"They catch up, tease each other and make plans. Tonight's main topic: {self._fresh(TOPICS)}. "
                     "Drift naturally to a second topic partway through.")
         else:
-            task = ("They are shaken and arguing about who did it. This must feel like real people, not a list "
-                    "of evidence: feelings, alibis, how someone is acting, old family habits, siblings "
-                    "defending or ratting out each other, someone changing their mind. At most one line in "
-                    "three may mention a clue or an item. Never list all the clues. Whenever a line accuses or "
-                    "casts suspicion on a specific cousin, end that line with [suspects: TheirName]. At least "
-                    "three lines should do this.")
+            listed = "\n".join(f"{i}. {a} accuses {t}" for i, (a, t) in enumerate(plan, 1))
+            task = ("They are shaken and arguing about who did it, like real people: feelings, alibis, how "
+                    "someone is acting, old family habits, siblings defending or teasing each other.\n"
+                    "Exactly these accusations happen, in this order, each in the accuser's own line, naming "
+                    f"the accused:\n{listed}\nNobody else accuses or casts suspicion on anyone. Others react, "
+                    "defend themselves, worry or joke. Mention a clue or item at most twice.")
         openers = [k[4:] for k in self.used if k.startswith("ai: ")][-12:]
         avoid = "\nThese were used in earlier games, so write something clearly different:\n" + \
             "\n".join(f"- {o}" for o in openers) if openers else ""
         prompt = (
-            f"{context}\n\n{task}\nWrite ONE connected conversation of {count} lines between: "
+            f"{context}\n\n{task}\n{note}Write ONE connected conversation of {count} lines between: "
             f"{', '.join(speakers)}. Each line directly answers or reacts to the line right before it. "
             "This is a brand-new conversation: the first line must not answer anything said earlier. "
             "Finish it properly: the last line wraps things up and leaves no question or challenge hanging. "
-            "Include questions that get answered, and let two or three people go back and forth before "
-            "someone new jumps in. Max 18 words per line. Only use someone's name when they just spoke "
-            f"or are being talked about.{avoid}\n"
-            "Format exactly, one per line, nothing else:\nName: what they say"
+            "Max 18 words per line. Only use someone's name when they just spoke or are being talked about."
+            f"{avoid}\nFormat exactly, one per line, nothing else:\nName: what they say"
         )
         for attempt in (1, 2):
             text = await self._ask(prompt)
             if not text:
                 break                           # no answer at all: asking again would only use up the limit
-            lines = self.parse(text, speakers)
-            if len(lines) >= 4:
-                for line in lines[:3]:
-                    self._remember(f"ai: {line[1]}")
-                return lines[:count + 2]
+            lines = usable(quiet_unless_spoken_to(self.parse(text, speakers), quiet), plan, required)
+            if lines:
+                for _, said in lines[:3]:
+                    self._remember(f"ai: {said}")
+                return lines[:count + 3]
             log.warning("Unusable AI conversation (try %d): %r", attempt, text[:300])
         log.warning("Using the backup dialogue for this conversation")
-        return self._scripted(speakers, suspects_by_speaker, event, facts)
+        return self.backup(speakers, plan, event, facts, quiet)
 
-    def backup(self, speakers, suspects_by_speaker=None, event=None, facts=None):
-        """A conversation with no AI, for when it is unavailable or too slow."""
-        return self._scripted(speakers, suspects_by_speaker, event, facts)
-
-    def _scripted(self, speakers, suspects, event=None, facts=None):
-        """Backup conversation, stitched from scenes that haven't been used recently."""
+    def backup(self, speakers, plan=None, event=None, facts=None, quiet=None):
+        """A conversation with no AI, built from pieces that haven't been used recently."""
         unheard = random.sample(speakers, len(speakers))
         lines = []
-        gone = event[1] if event else None
-        words = {f"v_{form}": word for form, word in pronouns(gone).items()}    # {v_he}, {v_him}, {v_his}
 
-        def play(scenes, victim=None, **extra):
-            """Cast one scene, preferring people who haven't spoken yet. Role "v" is the victim."""
-            fits = []
-            for scene in scenes:
-                roles = {who for who, _ in scene}
-                fixed = roles & set(NAMES)
-                if fixed <= set(speakers) and len(roles) <= len(speakers):
-                    fits.append(scene)
+        def say(name, text):
+            lines.append((name, text))
+            if name in unheard:
+                unheard.remove(name)
+
+        def bystander(*not_these):
+            last = lines[-1][0] if lines else None
+            return next((n for n in unheard if n not in not_these and n != last), None) or \
+                random.choice([n for n in speakers if n not in not_these and n != last] or speakers)
+
+        def play(scenes, victim=None):
+            """Cast one written scene, preferring people who haven't spoken. Role "v" is the victim."""
+            fits = [sc for sc in scenes
+                    if ({who for who, _ in sc} & set(NAMES)) <= set(speakers)
+                    and len({who for who, _ in sc}) <= len(speakers)]
             if not fits:
                 return
             scene = self._fresh(fits, key=lambda sc: sc[0][1])
             cast = {who: who for who, _ in scene if who in NAMES}
-            if victim:
+            if victim in speakers and any(who == "v" for who, _ in scene):
                 cast["v"] = victim
-            open_roles = list(dict.fromkeys(who for who, _ in scene if who not in cast))
-            last = lines[-1][0] if lines else None
-            extra.setdefault("v", victim)
-            pool = [n for n in unheard if n not in cast.values()]
-            pool += sorted((n for n in speakers if n not in pool and n not in cast.values()),
-                           key=lambda n: (n == last, random.random()))
-            cast.update(zip(open_roles, pool))
-            marks = ACCUSES.get(scene[0][1], {})
-            for number, (who, text) in enumerate(scene):
-                name = cast[who]
-                target = marks.get(number)
-                target = cast.get(target, target)
-                said = text.format(**{**words, **extra, **cast})
-                lines.append((name, said, target) if target in speakers and target != name else (name, said))
-                if name in unheard:
-                    unheard.remove(name)
+            roles = list(dict.fromkeys(who for who, _ in scene if who not in cast))
+            pool = [n for n in unheard if n not in cast.values() and n != victim]
+            pool += random.sample([n for n in speakers if n not in pool and n not in cast.values()],
+                                  len([n for n in speakers if n not in pool and n not in cast.values()]))
+            cast.update(zip(roles, pool))
+            words = {f"v_{form}": word for form, word in pronouns(victim).items()}
+            for who, text in scene:
+                say(cast[who], text.format(**{**words, "v": victim, **cast}))
 
-        if suspects is None:                    # before any murder
+        if plan is None:                        # before any murder
             while len(lines) < 9 and unheard:
                 before = len(lines)
                 play(BANTER)
                 if len(lines) == before:
                     break
             if unheard and lines and len(lines) < 12:
-                lines.append((unheard[0], self._fresh(AGREE).format(p=lines[-1][0])))
-            return lines
+                say(unheard[0], self._fresh(AGREE).format(p=lines[-1][0]))
+            return quiet_unless_spoken_to(lines, quiet)
 
         if event:
             kind, victim = event
             if kind == "saved" and victim in speakers:
-                play(REACTIONS["saved"], victim=victim)
+                play(REACTIONS["saved"], victim)
             else:
-                play(REACTIONS.get(kind) or REACTIONS["stalemate"], v=victim)
-        play(SUSPECT)
-        if facts and facts.get("clue"):
-            self._clue_exchange(lines, speakers, unheard, facts)
-        if len(lines) < 9:
-            play(SUSPECT)
-        return lines
+                play(REACTIONS.get(kind) or REACTIONS["stalemate"], victim)
 
-    def _clue_exchange(self, lines, speakers, unheard, facts):
-        clue = facts["clue"]
-        holders = [n for n in speakers if facts.get("people", {}).get(n, {}).get("has_clue")]
-        order = unheard + random.sample([n for n in speakers if n not in unheard], len(speakers) - len(unheard))
-        if not holders:
-            lines.append((order[0], self._fresh(CLUE_NOBODY).format(clue=clue)))
-            return
-        b = random.choice(holders)
-        others = [n for n in order if n != b]
-        a, c = others[0], others[1 % len(others)]
-        o = next((n for n in holders if n not in (a, b)), None)
-        defence = self._fresh(CLUE_DEFEND_SHARED if o else CLUE_DEFEND_ALONE)
-        for name, text in ((a, self._fresh(CLUE_ACCUSE)), (b, defence), (c, self._fresh(CLUE_FOLLOW))):
-            said = text.format(a=a, b=b, o=o, clue=clue)
-            lines.append((name, said, b) if name == a and a != b else (name, said))
-            if name in unheard:
-                unheard.remove(name)
+        accused_already = set()
+        queue = list(plan)
+        answered = None                          # who has just been accused and not yet replied
+        while queue:
+            a, t = queue.pop(0)
+            if answered == a:                    # reply and accuse in one breath
+                say(a, self._fresh(COMEBACKS).format(a=lines[-1][0], t=t) if t != lines[-1][0]
+                    else self._fresh(DEFENCES).format(a=t) + " " + f"It's you I'm worried about, {t}.")
+            else:
+                opener = self._fresh(AGREEING if t in accused_already else OPENERS)
+                matches = facts and facts.get("people", {}).get(t, {}).get("has_clue")
+                if matches and random.random() < 0.4:
+                    reason = self._fresh(CLUE_REASONS).format(clue=facts["clue"])
+                else:
+                    reason = self._fresh(REASONS)
+                text = opener.format(t=t) + reason
+                if opener.rstrip().endswith((".", "!", "?")) or text[0].islower():
+                    text = text[0].upper() + text[1:]
+                say(a, text)
+            accused_already.add(t)
+            answered = None
+            if queue and queue[0][0] == t:
+                answered = t
+            else:
+                say(t, self._fresh(DEFENCES).format(a=a))
+                if random.random() < 0.6:
+                    say(bystander(a, t), self._fresh(THOUGHTS))
+        while len(lines) < 7:
+            say(bystander(), self._fresh(THOUGHTS))
+        return quiet_unless_spoken_to(lines, quiet)
 
 
 TOPICS = [
     "who has to sleep on the floor", "an embarrassing childhood story", "what to cook at midnight",
     "which movie to watch", "school drama", "a family group chat incident", "who cheats at card games",
-    "a ridiculous would-you-rather", "plans for the next holiday", "who has the worst music taste",
-    "a dare that went wrong last time", "grandma's house rules", "who would survive a zombie movie",
+    "plans for the next holiday", "who has the worst music taste",
+    "a dare that went wrong last time", "grandma's house rules",
     "a missing charger", "someone's new hobby",
 ]
 

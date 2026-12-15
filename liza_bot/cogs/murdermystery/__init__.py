@@ -11,13 +11,15 @@ from discord.ext import commands
 
 from cogs.openrouter import AIError, chat
 
-from .cast import EMOJI
-from .game import LINE_DELAY, Game
+from .cast import EMOJI, NAMES
+from .game import DIVIDER, LINE_DELAY, ROW_PACE, Game
+from .guide import guide_pages
 from .history import LogView, clear_old_games, delete_all, outcome, read_past_results, title_of
 from .lock import ChatLock, recover
 from .scores import Scores
 from .story import SYSTEM, Story
 from .styles import Styles
+from .tell_browser import tells_button
 
 log = logging.getLogger("murdermystery")
 
@@ -64,6 +66,7 @@ class VoteView(discord.ui.View):
                 self.announce(self.base_text, closing=False)    # a late voter joined, so the countdown is off
 
         select.callback = chosen
+        select.add_option(label="Skip", value="skip", emoji="⏭️", description="Don't accuse anyone this round")
         self.add_item(select)
 
         skip = discord.ui.Button(label="End vote early", emoji="⏩", style=discord.ButtonStyle.secondary)
@@ -90,6 +93,7 @@ class VoteView(discord.ui.View):
 
         skip.callback = pressed
         self.add_item(skip)
+        self.add_item(tells_button(list(alive)))
 
     def everyone_ready(self):
         """Every voter pressed ⏩, and so did every player who voted in earlier rounds."""
@@ -127,7 +131,7 @@ class VoteView(discord.ui.View):
 class DiscussView(discord.ui.View):
     """The short discussion before each vote. It can be skipped, but never over someone who is still talking."""
 
-    def __init__(self, expected=()):
+    def __init__(self, expected=(), alive=()):
         super().__init__(timeout=None)
         self.expected = set(expected)   # starters, joined players, earlier voters, and anyone who talks this round
         self.pressed = set()
@@ -154,6 +158,7 @@ class DiscussView(discord.ui.View):
 
         skip.callback = pressed
         self.add_item(skip)
+        self.add_item(tells_button(list(alive)))
 
     def everyone_ready(self):
         return bool(self.pressed) and self.expected <= self.pressed
@@ -217,6 +222,7 @@ class ChannelIO:
         self.channel = channel
         self.starter = starter      # counts as a player, so the vote can't end before they have voted
         self.lock = ChatLock(channel)
+        self.alive = list(NAMES)    # who is still in, for the tells menu
         self.joined = set()         # players who pressed "I'm playing"
         self.spoke = set()          # members who talked during a discussion
         self.discussing = False
@@ -262,7 +268,7 @@ class ChannelIO:
                 break
         self.transcript.append(f"{header}\n{' '.join(sentences)}"[:2000])
 
-    async def reveal_rows(self, header, rows, pause, pace):
+    async def reveal_rows(self, header, rows, pause, pace, keep=False):
         """Post a section, then add to it a line at a time by editing it."""
         allowed = discord.AllowedMentions.none()
         full = "\n".join([header, *rows])[:2000]
@@ -274,7 +280,8 @@ class ChannelIO:
             try:
                 if message is None:
                     message = await self.channel.send(text, allowed_mentions=allowed)
-                    self.story_messages.append(message)
+                    if not keep:
+                        self.story_messages.append(message)
                 else:
                     await message.edit(content=text)
             except discord.HTTPException:
@@ -285,6 +292,14 @@ class ChannelIO:
             if count < len(rows):
                 await pause(pace)
         self.transcript.append(full)
+
+    async def final_rows(self, header, rows, pause, pace):
+        """A results message that fills in gradually and stays after the game."""
+        self.verdict = self.verdict or "\n".join([header, *rows])
+        await self.reveal_rows(header, rows, pause, pace, keep=True)
+
+    def typing(self):
+        return self.channel.typing()
 
     async def final(self, text):
         self.verdict = self.verdict or text
@@ -318,9 +333,9 @@ class ChannelIO:
     async def discuss(self, seconds, expected=()):
         """Open the chat for a short member discussion, then close it again. Returns everyone who has talked so far."""
         expected = set(expected) | self.joined | ({self.starter} if self.starter else set())
-        view = DiscussView(expected)
+        view = DiscussView(expected, self.alive)
         closes = int(discord.utils.utcnow().timestamp()) + seconds
-        text = (f"🗣️ **Discussion time!** Chat is open until <t:{closes}:R>. Talk it over before the vote. "
+        text = (f"{DIVIDER}\n🗣️ **Discussion time!** Chat is open until <t:{closes}:R>. Talk it over before the vote. "
                 "Skipping needs everyone who has joined or spoken to press ⏩.")
         await self.lock.release()                       # members can type now
         message = await self.channel.send(text, view=view)
@@ -337,7 +352,7 @@ class ChannelIO:
             view.stop()
             await self.lock.engage()                    # and closed again
             try:
-                await message.edit(content="🗣️ Discussion over. Time to vote!", view=None)
+                await message.edit(content=f"{DIVIDER}\n🗣️ Discussion over. Time to vote!", view=None)
             except discord.HTTPException:
                 pass
         return set(self.spoke)
@@ -348,9 +363,9 @@ class ChannelIO:
 
     async def vote(self, alive, seconds, expected=()):
         expected = set(expected) | self.joined | ({self.starter} if self.starter else set())
-        view = VoteView(alive, {n: self.tag(n) for n in alive}, self.emojis, expected)
+        view = VoteView(alive, {**{n: self.tag(n) for n in alive}, "skip": "**Skip**"}, self.emojis, expected)
         closes = int(discord.utils.utcnow().timestamp()) + seconds
-        text = f"🗳️ **Vote now!** Voting closes <t:{closes}:R>, or sooner once everyone has voted and pressed ⏩."
+        text = f"{DIVIDER}\n🗳️ **Vote now!** Voting closes <t:{closes}:R>, or sooner once everyone has voted and pressed ⏩."
         message = await self.channel.send(text, view=view)
         view.message, view.base_text = message, text
         self.story_messages.append(message)
@@ -362,7 +377,7 @@ class ChannelIO:
             view.open = False
             view.stop()
             try:
-                await message.edit(content="🗳️ Voting closed.", view=None)
+                await message.edit(content=f"{DIVIDER}\n🗳️ Voting closed.", view=None)
             except discord.HTTPException:
                 pass
         return dict(view.votes)
@@ -488,8 +503,10 @@ class MurderMystery(commands.Cog):
             self.last_features = game.features
             await game.run()
             self.scores.add_game(channel.guild.id, game.results())
-            await io.final(game.stats() + "\n\nSee all-time rankings with `/mmleaderboard`, "
-                           "or the full story with `/mmgamelogs`.")
+            header, *rows = game.stats().split("\n")
+            await io.final_rows(f"{DIVIDER}\n{header}", rows + [
+                "", "See all-time rankings with `/mmleaderboard`, or the full story with `/mmgamelogs`."],
+                game.pause, ROW_PACE)
             self.scores.save_log(channel.guild.id, outcome(io.verdict), io.transcript)
         except asyncio.CancelledError:
             raise
@@ -581,6 +598,14 @@ class MurderMystery(commands.Cog):
         embed = discord.Embed(title="🕵️ Detective Leaderboard", description="\n".join(lines))
         await interaction.followup.send(embed=embed)
 
+
+    @app_commands.command(name="mmguide", description="How to play the murder mystery")
+    @app_commands.guild_only()
+    async def mmguide(self, interaction: discord.Interaction):
+        first, *rest = [discord.Embed(title=title, description=text) for title, text in guide_pages(CHANNEL_ID)]
+        await interaction.response.send_message(embed=first, ephemeral=True)
+        for embed in rest:
+            await interaction.followup.send(embed=embed, ephemeral=True)
 
     @app_commands.command(name="mmgamelogs", description="Read past murder mystery games")
     @app_commands.guild_only()

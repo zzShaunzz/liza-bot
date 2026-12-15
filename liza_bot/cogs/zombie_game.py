@@ -6,11 +6,13 @@ import discord
 import random
 import json
 import sqlite3
+import time
 from datetime import datetime, timedelta
 from dotenv import load_dotenv
 from discord.ext import commands
 from discord import Interaction, app_commands, ui
 from collections import defaultdict
+from cogs import zombie_backup
 from cogs.openrouter import chat
 
 # --- Constants ---
@@ -335,23 +337,41 @@ async def send_openrouter_request(payload):
     text = await chat(payload["messages"], temperature=payload["temperature"])
     return {"choices": [{"message": {"content": text}}]}
 
-async def generate_ai_text(messages, temperature=0.8):
-    if not OPENROUTER_API_KEYS:
-        return "[ERROR: No AI keys available. Cannot continue the game.]"
+RETRY_DELAY = 3
+AI_COOLDOWN = 120        # after a failure, use backup text this long instead of making everyone wait
+ai_down_until = 0.0
+ai_problem = None        # why the last request failed, in words players understand
+
+async def generate_ai_text(messages, temperature=0.8, kind="recap"):
+    """AI text for one step. If the AI can't answer, backup text is used so the game keeps going."""
+    global ai_down_until, ai_problem
     if active_game and active_game.terminated:
         return None
-    payload = {"model": MODEL, "messages": messages, "temperature": temperature}
-    try:
-        response = await send_openrouter_request(payload)
-        content = response.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
-        if content:
-            logger.info(f"AI returned:\n{content}")
-            return content
-        logger.warning("AI response was empty.")
-        return "[ERROR: AI response was empty. Cannot continue the game.]"
-    except Exception as e:
-        logger.error(f"AI request error: {type(e).__name__} - {e}")
-        return f"[ERROR: AI request failed: {type(e).__name__}. Cannot continue the game.]"
+    if OPENROUTER_API_KEYS and time.monotonic() >= ai_down_until:
+        payload = {"model": MODEL, "messages": messages, "temperature": temperature}
+        for attempt in (1, 2):
+            try:
+                response = await send_openrouter_request(payload)
+                content = response.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+                if content:
+                    logger.info(f"AI returned:\n{content}")
+                    ai_problem = None
+                    return content
+                status, detail = None, "empty response"
+            except Exception as e:
+                status, detail = getattr(e, "status", None), f"{type(e).__name__} - {e}"
+            logger.error(f"AI request error (try {attempt}): {detail}")
+            if status in (401, 402, 403, 429):
+                break                           # trying again straight away won't help
+            if attempt == 1:
+                await asyncio.sleep(RETRY_DELAY)
+        ai_down_until = time.monotonic() + AI_COOLDOWN
+        ai_problem = {429: "the free AI limit has been reached", 401: "the AI key was refused",
+                      402: "the AI account is out of credit", 403: "the AI key was refused"}.get(
+                          status, "the AI isn't answering")
+    elif not OPENROUTER_API_KEYS:
+        ai_problem = "no AI key is set"
+    return zombie_backup.text(kind, active_game)
 
 # --- Game Logic ---
 active_game = None
@@ -738,6 +758,9 @@ class ZombieGame(commands.Cog):
             await channel.send(f"⚠️ {raw_scene or 'AI is not responding. Ending the game.'}")
             end_game()
             return
+        if ai_problem and not getattr(g, "ai_warned", False):
+            g.ai_warned = True              # say it once per game
+            await channel.send(f"ℹ️ Using backup story text for now because {ai_problem}.")
         scene_bullets = enforce_bullets(raw_scene)
         # Generate scene summary
         raw_summary = await generate_scene_summary("\n".join(scene_bullets), g)
@@ -839,9 +862,8 @@ class ZombieGame(commands.Cog):
         numbered = [line for line in choice_lines if line.startswith(("1.", "2."))]
         g.options = numbered if len(numbered) == 2 else choice_lines[:2]
         if len(g.options) != 2 or any(not opt for opt in g.options):
-            await channel.send("⚠️ AI did not return two valid choices. Ending game.")
-            end_game()
-            return
+            backup = zombie_backup.text("choices", g)         # the AI's choices were unusable
+            g.options = backup.split("\n")
         formatted_options = [bold_character_names(option) for option in g.options]
         await channel.send("━━━━━━━━━━━━━━\n🔀 **Choices**\n━━━━━━━━━━━━━━")
         await stream_bullets_in_message(channel, formatted_options, "choices")
@@ -904,7 +926,7 @@ class ZombieGame(commands.Cog):
         raw_outcome = await generate_ai_text([
             {"role": "system", "content": "You are a horror narrator describing consequences of group decisions."},
             {"role": "user", "content": outcome_prompt}
-        ], temperature=0.85)
+        ], temperature=0.85, kind="outcome")
         if not raw_outcome or "[ERROR:" in raw_outcome:
             await channel.send(f"⚠️ {raw_outcome or 'AI is not responding. Ending the game.'}")
             end_game()
@@ -926,7 +948,7 @@ class ZombieGame(commands.Cog):
         death_analysis = await generate_ai_text([
             {"role": "system", "content": "You are an analyst identifying character deaths from story text."},
             {"role": "user", "content": death_detection_prompt}
-        ], temperature=0.3)
+        ], temperature=0.3, kind="deaths")
         new_deaths = []
         if death_analysis and "[ERROR:" not in death_analysis:
             died_match = re.search(r"DIED:\s*(.+?)(?:\n|$)", death_analysis, re.IGNORECASE)
@@ -1137,7 +1159,7 @@ async def generate_scene(g):
     raw_scene = await generate_ai_text([
         {"role": "system", "content": "You are a horror narrator generating cinematic zombie survival scenes."},
         {"role": "user", "content": build_scene_prompt()}
-    ])
+    ], kind="scene")
     if not raw_scene or "[ERROR:" in raw_scene:
         return raw_scene
     auto_track_relationships(raw_scene, g)
@@ -1149,7 +1171,7 @@ async def generate_scene_summary(scene_text, g):
     raw_summary = await generate_ai_text([
         {"role": "system", "content": "You are a horror narrator summarizing a zombie survival scene."},
         {"role": "user", "content": build_scene_summary_prompt(scene_text)}
-    ], temperature=0.7)
+    ], temperature=0.7, kind="summary")
     if not raw_summary or "[ERROR:" in raw_summary:
         return raw_summary
     return raw_summary
@@ -1160,7 +1182,7 @@ async def generate_health_report(g):
     raw_health = await generate_ai_text([
         {"role": "system", "content": "You are a horror narrator generating a health report."},
         {"role": "user", "content": build_health_prompt()}
-    ])
+    ], kind="health")
     if not raw_health or "[ERROR:" in raw_health:
         return raw_health
     auto_track_stats(raw_health, g)
@@ -1180,7 +1202,7 @@ async def generate_group_dynamics(scene_text, health_text, g):
             "Format as bullet points using •. "
             "Do not include choices or options. Only describe the group dynamics."
         )}
-    ], temperature=0.9)
+    ], temperature=0.9, kind="dynamics")
     if not raw_dynamics or "[ERROR:" in raw_dynamics:
         return raw_dynamics
     return raw_dynamics
@@ -1199,7 +1221,7 @@ async def generate_dilemma(scene_text, health_text, g):
             "Do not include any choices or options. Only describe the situation. "
             "Format as exactly two bullet points using • without dashes."
         )}
-    ], temperature=0.9)
+    ], temperature=0.9, kind="dilemma")
     if not raw_dilemma or "[ERROR:" in raw_dilemma:
         return raw_dilemma
     auto_track_stats(raw_dilemma, g)
@@ -1216,7 +1238,7 @@ async def generate_choices(dilemma_text):
             "Based on the current scene, list exactly 2 distinct choices the survivors could make next. "
             "Format each as a numbered bullet starting with '1.' and '2.'"
         )}
-    ], temperature=0.8)
+    ], temperature=0.8, kind="choices")
     if not raw_choices or "[ERROR:" in raw_choices:
         return raw_choices
     return raw_choices
@@ -1333,7 +1355,7 @@ async def generate_unique_setting():
         {"role": "system", "content": "You are a horror storyteller."},
         {"role": "user", "content": "🎬 Generate a unique setting for a zombie survival story. Be vivid, eerie, and specific. Avoid generic locations. Describe the environment in one direct sentence."}
     ]
-    return await generate_ai_text(messages)
+    return await generate_ai_text(messages, kind="setting")
 
 async def stream_bullets_in_message(channel: discord.TextChannel, bullets: list, delay_type: str = "scene"):
     delay = get_delay(delay_type)

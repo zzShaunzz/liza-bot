@@ -150,93 +150,43 @@ REACTIONS = {
     ],
 }
 
-# ---- Suspicion about how people are acting (no physical evidence) ------------
-SUSPECT = [
-    [("a", "{b}, you disappeared right before the lights went out."),
-     ("b", "I was in the bathroom, {a}. Is that a crime now?"),
-     ("c", "For that long, {b}?"),
-     ("b", "I had snacks with every cousin here, {c}. Think about it.")],
-    [("a", "{b}, you've been really quiet."),
-     ("b", "I'm scared, {a}. Quiet is what scared looks like."),
-     ("c", "Leave {b} alone. You're the one pointing at everybody, {a}."),
-     ("a", "Somebody has to, {c}.")],
-    [("a", "{b}, why do you keep looking at the door?"),
-     ("b", "Because I'd like to leave through it, {a}."),
-     ("c", "Nobody leaves until we know. Sorry, {b}.")],
-    [("a", "I trust {b}. We've been together all night."),
-     ("b", "Thank you, {a}."),
-     ("c", "All night, {a}? I saw you alone in the hallway."),
-     ("a", "For one minute, {c}! I was getting water.")],
-    [("a", "{b}, you laughed. Why did you laugh?"),
-     ("b", "Nervous laugh, {a}. I can't control it."),
-     ("c", "It's true, {a}. {b} laughed at a spelling bee once.")],
-    [("a", "No offense, {b}, but you'd be great at this."),
-     ("b", "At murder, {a}? Offense taken."),
-     ("a", "At keeping a straight face, {b}."),
-     ("c", "That's not a denial from either of you.")],
-    [("a", "{b}, you were the first one to say it wasn't you."),
-     ("b", "Because you were already staring, {a}."),
-     ("c", "And you stare at everyone, {a}, so we're even.")],
-    [("a", "Whoever it is, they're acting normal."),
-     ("b", "Then who's acting the most normal, {a}?"),
-     ("c", "Honestly? You, {b}."),
-     ("b", "Fine, {c}. I'll cry a little so you feel better.")],
-    [("a", "{b}, swear on the group chat it wasn't you."),
-     ("b", "I swear, {a}. Now you swear."),
-     ("a", "I... need to think about my wording."),
-     ("c", "That's the most suspicious thing anyone's said, {a}.")],
-    [("a", "I don't want to say it, but {b} has been acting different."),
-     ("b", "Different how, {a}?"),
-     ("a", "You offered to clean up, {b}. You never do that."),
-     ("c", "Okay, that's actually alarming, {b}.")],
-    [("a", "{b}, who do YOU think it is?"),
-     ("b", "I'm not saying, {a}. I like being alive."),
-     ("c", "So you do have a name in mind, {b}."),
-     ("b", "Maybe. Ask me when we're not in the dark, {c}.")],
-    [("Addison", "Shaun wouldn't hurt anybody. I raised him, basically."),
-     ("Kate", "That's exactly what a big sister would say, Addison."),
-     ("Shaun", "Then check me, Kate. Leave her out of it.")],
-    [("Kate", "I'm just saying, Jill notices everything except this."),
-     ("Jill", "I noticed you changed the subject twice, Kate."),
-     ("Kate", "Wow. My own sister, Jill.")],
-    [("Gabe", "Muys stick together. It's none of us."),
-     ("Dylan", "That's convenient, Gabe. There are a lot of you."),
-     ("Vivian", "Count us all you like, Dylan. Then count your alibis.")],
-    [("Nico", "Ella's too small to be a criminal."),
-     ("Ella", "I'm not too small, Nico. I just don't want to be."),
-     ("Aiden", "That answer scared me a little, Ella.")],
+# ---- Accusations. The game decides who accuses whom; these are the words. ----
+# {t} is the person being accused, {a} is the accuser. Any opener works with any reason.
+OPENERS = [
+    "{t}, ", "Honestly, {t}, ", "I hate to say it, {t}, but ", "Not to start anything, {t}, but ",
+    "Okay, {t}, ", "Sorry, {t}, but ", "Real talk, {t}: ", "Hold on, {t}, ", "I've been thinking, {t}, and ",
 ]
-
-# ---- One short exchange about the newest clue. {clue} is what it says. ------
-# a accuses b, who really does match the clue. {o} is someone else who matches it too.
-CLUE_ACCUSE = [
-    'Look at the clue, {b}: "{clue}". That\'s you.',
-    'I hate to do this, {b}, but the clue says "{clue}".',
-    '{b}, "{clue}". Do you want to explain or should I?',
-    'Am I the only one who sees it? "{clue}", {b}.',
+AGREEING = ["I have to agree, {t}: ", "It's not just me, then. {t}, ", "I was wondering the same, {t}: "]
+REASONS = [
+    "you've been way too calm about all this.", "you vanished right before the lights went out.",
+    "you keep changing your story.", "you laughed at a very strange moment.",
+    "you keep glancing at the door.", "you got quiet the second we started talking.",
+    "you were awfully quick to say it wasn't you.", "you offered to clean up, and you never do that.",
+    "your alibi has more holes than my socks.", "you haven't looked anyone in the eye.",
+    "you keep asking what everyone else saw.", "you were hanging around that hallway.",
+    "you're smiling, and I don't like it.", "you know a little too much about what happened.",
+    "you've been following people around all night.",
 ]
-CLUE_DEFEND_SHARED = [
-    "{o} matches that too, {a}. Why start with me?",
-    "Then ask {o} the same thing, {a}.",
+CLUE_REASONS = [
+    "the newest clue points straight at your {clue}.", "that new clue sounds exactly like your {clue}.",
+    "that clue and your {clue} match a little too well.",
 ]
-CLUE_DEFEND_ALONE = [
-    "I know how it looks, {a}. Clues can be wrong.",
-    "That one might be a dud, {a}. Don't bet me on it.",
+DEFENCES = [
+    "{a}, I was getting water. That's the whole story.", "Wow, {a}. I'm scared, not guilty.",
+    "You're reaching, {a}.", "{a}, I would never. You know that.",
+    "Check my pockets, {a}. You'll only find crumbs.", "That's a big claim with no proof, {a}.",
+    "Fine, {a}, watch me all night. You'll get bored.", "{a}, I act like this every day. Ask anyone.",
+    "Me? {a}, I can't even keep a birthday secret.", "I hear you, {a}, but you've got the wrong cousin.",
+    "{a}, pointing at me won't keep anyone safe.", "I was nowhere near it, {a}, and I'm a little hurt.",
 ]
-CLUE_FOLLOW = [
-    "I want to believe you, {b}. I really do.",
-    "That was a fast answer, {b}. I'll remember that.",
-    "{b} has a point. Let's not rush this one.",
-    "I'm not convinced yet, {b}, but we'll see.",
+COMEBACKS = [                       # a defence that turns straight into an accusation of {t}
+    "Not me, {a}. Look at {t} instead.", "You've got it backwards, {a}. I'd ask {t} a few questions.",
+    "While you stare at me, {a}, {t} is getting away with something.",
 ]
-CLUE_NOBODY = [
-    'None of us here even matches "{clue}". That clue must be wrong.',
+THOUGHTS = [
+    "Let's hear everyone out before we decide.", "I don't know what to believe anymore.",
+    "Everybody breathe. Yelling won't help.", "One wrong vote and we lose someone innocent.",
+    "Can we please stick together until we vote?", "I'm keeping my eyes on all of you.",
+    "My head hurts. Is there any food left?", "Somebody here is a really good actor.",
+    "Whatever we do, we do it together.", "I wish we could just rewind the whole night.",
 ]
-
-# Which lines above point a finger, for the end-of-game accuser rankings.
-# One entry per SUSPECT scene, in order: {line number (from 0): who that line accuses}
-_ACCUSING = [
-    {0: "b", 2: "b"}, {0: "b", 2: "a"}, {0: "b"}, {2: "a"}, {0: "b"}, {0: "b"}, {0: "b", 2: "a"},
-    {2: "b"}, {0: "b", 3: "a"}, {0: "b"}, {}, {1: "Addison"}, {1: "Kate"}, {1: "Gabe"}, {2: "Ella"},
-]
-ACCUSES = {scene[0][1]: marks for scene, marks in zip(SUSPECT, _ACCUSING)}

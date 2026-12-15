@@ -20,6 +20,7 @@ NOTES = {
     "lizasay": "Make Liza say something (owner only)",
     "mediapull": "Pull an old photo or video",
     "messagepull": "Pull an old message using a menu (also !mp)",
+    "mmguide": "How to play the murder mystery, including murderer tells",
     "mmrelearn": "Re-learn how everyone types for the murder mystery (mods)",
     "mmtest": "Check that AI dialogue is working (mods)",
     "mmunlock": "Unlock the murder mystery channel if it's stuck (mods)",
