@@ -275,7 +275,7 @@ class ChannelIO:
                 break
         self.transcript.append(f"{header}\n{' '.join(sentences)}"[:2000])
 
-    async def reveal_rows(self, header, rows, pause, pace, keep=False):
+    async def reveal_rows(self, header, rows, pause, pace, keep=False, view=None):
         """Post a section, then add to it a line at a time by editing it."""
         allowed = discord.AllowedMentions.none()
         full = "\n".join([header, *rows])[:2000]
@@ -286,7 +286,8 @@ class ChannelIO:
             text = "\n".join([header, *rows[:count]])[:2000]
             try:
                 if message is None:
-                    message = await self.channel.send(text, allowed_mentions=allowed)
+                    message = await self.channel.send(text, allowed_mentions=allowed,
+                                                      **({"view": view} if view else {}))
                     if not keep:
                         self.story_messages.append(message)
                 else:
@@ -323,11 +324,17 @@ class ChannelIO:
             self.story_messages.append(message)
             self.transcript.append(text.lstrip("\u200b\n"))
 
+    def note_view(self, label, emoji, text):
+        """A button, shown under a message, that privately shows some text."""
+        view = discord.ui.View(timeout=1800)
+        view.add_item(note_button(label, emoji, text))
+        return view
+
     async def open_join(self):
         """Post the join button. Anyone who presses it is counted when deciding if a vote can end early."""
         self.join_view = JoinView(self.joined)
         message = await self.channel.send(
-            "🙋 **Playing?** Press the button so votes and discussions wait for you. "
+            f"{DIVIDER}\n🙋 **Playing?** Press the button so votes and discussions wait for you. "
             "You can join any time before the first vote.", view=self.join_view)
         self.story_messages.append(message)
 

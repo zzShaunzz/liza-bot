@@ -28,14 +28,14 @@ def guide_pages(channel_id, emojis=None):
 
 🕵️ **Detective** (secret): while alive, clues come from the detective and are {DETECTIVE_ACCURACY:.0%} accurate. \
 When the detective dies, their clues are confirmed and a suspect shortlist appears. After that, clues are only \
-{LUCK_ACCURACY:.0%} accurate, and are only confirmed true or false every two rounds.
+{LUCK_ACCURACY:.0%} accurate. Clues are only confirmed true or false every two rounds.
 
 🩺 **Medic** (secret): protects one cousin each night without knowing who the murderer is, so it can be \
 anyone, including the medic or the murderer. If the murderer goes after that cousin, nobody dies.
 
 Roles are revealed when that cousin leaves, and at the end.
 
-**Before each vote** you can see who has accused who, and press **🎭 Review tells**, **📊 Likeliest suspects** \
+**Before each vote** you can see who accused who that round, and press **👉 Accusation history** (under the clues), **🎭 Review tells**, **📊 Likeliest suspects** \
 (clues only, not tells) and, once the detective is gone, **🕵️ Detective's shortlist**.
 
 **Commands:** `/stopmm` ends a game early. `/mmgamelogs` replays past games."""
