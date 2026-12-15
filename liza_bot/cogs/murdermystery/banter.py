@@ -254,9 +254,23 @@ REACTIONS = {
         [("a", "Somebody here is loving how confused we are."),
          ("b", "Then let's be less confused, {a}. Start talking.")],
         [("a", "We split the vote. The murderer must be thrilled."),
-         ("b", "Which is why I'm watching faces, {a}. Including yours.")],
+         ("b", "Which is why I'm watching faces, {a}. All of them.")],
     ],
 }
+
+# ---- Asking Jill. {t} is who she names, {a} is who asked. ----------------------
+QUESTIONS = [
+    "Jill, you've been watching everyone. Who do you think it is?", "Jill, give us your honest guess.",
+    "Jill, who's at the top of your list?", "You're the observant one, Jill. Who did it?",
+]
+ANSWERS = [
+    "If you're making me pick, I'd say {t}.", "Honestly? My guess is {t}.",
+    "I've been watching, and it's {t} for me.", "Right now I'm leaning toward {t}.",
+]
+SHRUGS = [
+    "I honestly don't have a pick, {a}.", "Could be anyone, {a}. I really don't mind.",
+    "No idea, {a}. I'm fine with whatever you all decide.", "I'd rather not guess, {a}. It's all the same to me.",
+]
 
 # ---- Accusations. The game decides who accuses whom; these are the words. ----
 # {t} is the person being accused, {a} is the accuser. Any opener works with any reason.

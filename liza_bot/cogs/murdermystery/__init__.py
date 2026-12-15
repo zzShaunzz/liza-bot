@@ -19,7 +19,7 @@ from .lock import ChatLock, recover
 from .scores import Scores
 from .story import SYSTEM, Story
 from .styles import Styles
-from .tell_browser import server_emojis, shortlist_button, tells_button
+from .tell_browser import note_button, server_emojis, tells_button
 
 log = logging.getLogger("murdermystery")
 
@@ -36,7 +36,7 @@ TEST_PROMPT = ("Write a 6-line chat between Jill and Kate about snacks. "
 
 
 class VoteView(discord.ui.View):
-    def __init__(self, alive, tags, emojis, expected=(), shortlist=None):
+    def __init__(self, alive, tags, emojis, expected=(), shortlist=None, suspects=None):
         super().__init__(timeout=None)
         self.votes = {}
         self.open = True
@@ -95,7 +95,9 @@ class VoteView(discord.ui.View):
         self.add_item(skip)
         self.add_item(tells_button(list(alive), emojis))
         if shortlist:
-            self.add_item(shortlist_button(shortlist))
+            self.add_item(note_button("Detective's shortlist", "🕵️", shortlist))
+        if suspects:
+            self.add_item(note_button("Likeliest suspects", "📊", suspects))
 
     def everyone_ready(self):
         """Every voter pressed ⏩, and so did every player who voted in earlier rounds."""
@@ -133,7 +135,7 @@ class VoteView(discord.ui.View):
 class DiscussView(discord.ui.View):
     """The short discussion before each vote. It can be skipped, but never over someone who is still talking."""
 
-    def __init__(self, expected=(), alive=(), emojis=None, shortlist=None):
+    def __init__(self, expected=(), alive=(), emojis=None, shortlist=None, suspects=None):
         super().__init__(timeout=None)
         self.expected = set(expected)   # starters, joined players, earlier voters, and anyone who talks this round
         self.pressed = set()
@@ -162,7 +164,9 @@ class DiscussView(discord.ui.View):
         self.add_item(skip)
         self.add_item(tells_button(list(alive), emojis))
         if shortlist:
-            self.add_item(shortlist_button(shortlist))
+            self.add_item(note_button("Detective's shortlist", "🕵️", shortlist))
+        if suspects:
+            self.add_item(note_button("Likeliest suspects", "📊", suspects))
 
     def everyone_ready(self):
         return bool(self.pressed) and self.expected <= self.pressed
@@ -228,6 +232,7 @@ class ChannelIO:
         self.lock = ChatLock(channel)
         self.alive = list(NAMES)    # who is still in, for the tells list
         self.shortlist = None       # the detective's case file, once they're gone
+        self.suspects = None        # who the clues point at, for the button before voting
         self.joined = set()         # players who pressed "I'm playing"
         self.spoke = set()          # members who talked during a discussion
         self.discussing = False
@@ -335,7 +340,7 @@ class ChannelIO:
     async def discuss(self, seconds, expected=()):
         """Open the chat for a short member discussion, then close it again. Returns everyone who has talked so far."""
         expected = set(expected) | self.joined | ({self.starter} if self.starter else set())
-        view = DiscussView(expected, self.alive, self.emojis, self.shortlist)
+        view = DiscussView(expected, self.alive, self.emojis, self.shortlist, self.suspects)
         closes = int(discord.utils.utcnow().timestamp()) + seconds
         text = (f"{DIVIDER}\n🗣️ **Discussion time!** Chat is open until <t:{closes}:R>. Talk it over before the vote. "
                 "Skipping needs everyone who has joined or spoken to press ⏩.")
@@ -365,7 +370,7 @@ class ChannelIO:
 
     async def vote(self, alive, seconds, expected=()):
         expected = set(expected) | self.joined | ({self.starter} if self.starter else set())
-        view = VoteView(alive, {**{n: self.tag(n) for n in alive}, "skip": "**Skip**"}, self.emojis, expected, self.shortlist)
+        view = VoteView(alive, {**{n: self.tag(n) for n in alive}, "skip": "**Skip**"}, self.emojis, expected, self.shortlist, self.suspects)
         closes = int(discord.utils.utcnow().timestamp()) + seconds
         text = f"{DIVIDER}\n🗳️ **Vote now!** Voting closes <t:{closes}:R>, or sooner once everyone has voted and pressed ⏩."
         message = await self.channel.send(text, view=view)

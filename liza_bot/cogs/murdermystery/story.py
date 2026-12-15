@@ -10,10 +10,10 @@ import re
 
 from cogs.openrouter import AIError, chat
 
-from .banter import (AGREEING, CLUE_REASONS, COMEBACKS, DEFENCES, OPENERS, PIVOTS, REACTIONS,
-                     REASONS, THOUGHTS, TOPICS)
+from .banter import (AGREEING, ANSWERS, CLUE_REASONS, COMEBACKS, DEFENCES, OPENERS, PIVOTS, QUESTIONS,
+                     REACTIONS, REASONS, SHRUGS, THOUGHTS, TOPICS)
 from .cast import CHARACTERS, FEATURES, FEMALE, NAMES, pronouns
-from .tells import quiet_unless_spoken_to
+from .tells import keep_to_the_plan, quiet_unless_spoken_to
 
 log = logging.getLogger("story")
 
@@ -191,7 +191,8 @@ class Story:
                 lines.append((name, said[:220]))
         return lines
 
-    async def discussion(self, speakers, context, plan=None, event=None, facts=None, required=(), quiet=None):
+    async def discussion(self, speakers, context, plan=None, event=None, facts=None, required=(), quiet=None,
+                         guarded=None, question=None):
         """Return a back-and-forth conversation as [(name, line)].
 
         plan is None before the first murder. Afterwards it lists the accusations to include,
@@ -200,6 +201,14 @@ class Story:
         """
         count = max(len(speakers), 6)
         note = f"{quiet} is silent unless the line right before says {quiet}'s name.\n" if quiet else ""
+        if guarded:
+            note += (f"{guarded} only casts suspicion where listed above, and otherwise never blames or "
+                     "points at anyone.\n")
+        if question:
+            asker, answer = question
+            note += (f"Near the end {asker} asks Jill who she thinks did it, and Jill " +
+                     (f"answers that she suspects {answer}.\n" if answer else
+                      "shrugs it off: she has no opinion and names nobody.\n"))
         if plan is None:
             task = ("Nobody has died yet. Do not mention murder, deaths, suspects, clues or anyone's belongings. "
                     f"They catch up, tease each other and make plans. Tonight's main topic: {self._fresh(AI_TOPICS)}. "
@@ -226,16 +235,19 @@ class Story:
             text = await self._ask(prompt)
             if not text:
                 break                           # no answer at all: asking again would only use up the limit
-            lines = usable(quiet_unless_spoken_to(self.parse(text, speakers), quiet), plan, required)
+            lines = self.parse(text, speakers)
+            if guarded:
+                lines = keep_to_the_plan(lines, guarded, plan)
+            lines = usable(quiet_unless_spoken_to(lines, quiet), plan, required)
             if lines:
                 for _, said in lines[:3]:
                     self._remember(f"ai: {said}")
                 return lines[:count + 3]
             log.warning("Unusable AI conversation (try %d): %r", attempt, text[:300])
         log.warning("Using the backup dialogue for this conversation")
-        return self.backup(speakers, plan, event, facts, quiet)
+        return self.backup(speakers, plan, event, facts, quiet, question)
 
-    def backup(self, speakers, plan=None, event=None, facts=None, quiet=None):
+    def backup(self, speakers, plan=None, event=None, facts=None, quiet=None, question=None):
         """A conversation with no AI, built from pieces that haven't been used recently."""
         unheard = random.sample(speakers, len(speakers))
         lines = []
@@ -296,6 +308,8 @@ class Story:
 
         accused_already = set()
         queue = list(plan)
+        if question and question[1]:                # Jill's answer is her accusation, said when asked
+            queue.remove(("Jill", question[1]))
         answered = None                          # who has just been accused and not yet replied
         while queue:
             a, t = queue.pop(0)
@@ -323,6 +337,10 @@ class Story:
                     say(bystander(a, t), self._fresh(THOUGHTS))
         while len(lines) < 7:
             say(bystander(), self._fresh(THOUGHTS))
+        if question:
+            asker, answer = question
+            say(asker, self._fresh(QUESTIONS))
+            say("Jill", self._fresh(ANSWERS).format(t=answer) if answer else self._fresh(SHRUGS).format(a=asker))
         return quiet_unless_spoken_to(lines, quiet)
 
 

@@ -36,9 +36,9 @@ def tells_button(alive, emojis=None):
     return button
 
 
-def shortlist_button(text):
-    """Once the detective is gone, lets players reread their case file before voting."""
-    button = discord.ui.Button(label="Detective's shortlist", emoji="🕵️", style=discord.ButtonStyle.primary)
+def note_button(label, emoji, text):
+    """A button that privately shows a note: the detective's case file, or the likeliest suspects."""
+    button = discord.ui.Button(label=label, emoji=emoji, style=discord.ButtonStyle.primary)
 
     async def pressed(interaction):
         await interaction.response.send_message(embed=discord.Embed(description=text), ephemeral=True)

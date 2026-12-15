@@ -3,13 +3,15 @@
 The game decides who accuses whom and who gets attacked, so these habits really happen.
 The AI only writes the words, and is never told who the murderer is.
 """
-from .cast import FEMALE
+from .cast import FEMALE, NAMES
 
 TELLS = {
-    "Shaun": "Only ever accuses the medic or the detective. Once both are gone, accuses nobody.",
+    "Shaun": "Accuses the medic or the detective at least once every round, and never anyone else. "
+             "Once both are gone, accuses nobody.",
     "Addison": "Never attacks the medic.",
     "Dylan": "If accused, goes after the accusers first, in the order they accused. No tell if nobody does.",
-    "Jill": "Never the first to accuse someone. Only piles on after somebody else has.",
+    "Jill": "Never the first to accuse someone, only piles on. Drops it once whoever accused them first "
+            "is gone, and shrugs when asked who she suspects.",
     "Kate": "Never attacks Jill. If Jill is voted out, the medic can no longer stop Kate.",
     "Gabe": "Accuses at least one new person every round.",
     "Aiden": "Goes after people nobody has accused yet.",
@@ -71,7 +73,7 @@ def plan_accusations(game):
         plan.append((accuser, rng.choice(others)))
 
     others = [n for n in alive if n != m]
-    wants = rng.random() < 0.6                       # the murderer joins in about as often as anyone
+    wants = m == "Shaun" or rng.random() < 0.6       # Shaun never misses a chance; others about as often as anyone
     place = rng.randint(0, len(plan))
     if m == "Shaun":
         others = [n for n in (game.medic, game.detective) if n in others]
@@ -80,8 +82,8 @@ def plan_accusations(game):
         others = [n for n in others if n not in before] or others
         wants = True
     elif m == "Jill":
-        already = {t for _, t in game.accusations} | {t for _, t in plan}
-        others = [n for n in others if n in already]
+        first = first_accusers(game.accusations + plan)
+        others = [n for n in others if n in first and first[n] != "Jill" and first[n] in alive]
     elif m == "Ella":
         others = [a for a, t in plan if t == "Ella"]  # she only answers someone who came at her
     if wants and others:
@@ -92,6 +94,49 @@ def plan_accusations(game):
             place = 1 + next(i for i, (a, t) in enumerate(plan) if t == "Ella" and a == target)
         plan.insert(place, (m, target))
     return plan
+
+
+def first_accusers(accusations):
+    """{accused: whoever pointed at them first}."""
+    first = {}
+    for accuser, accused in accusations:
+        first.setdefault(accused, accuser)
+    return first
+
+
+def plan_question(game, plan):
+    """Sometimes someone asks Jill who she suspects. Adjusts plan and returns (asker, answer) or None.
+
+    An innocent Jill names someone, which is an accusation like any other. As the murderer she shrugs.
+    """
+    if "Jill" not in game.alive or game.rng.random() >= 0.5:
+        return None
+    if game.murderer == "Ella" and ("Ella", "Jill") in plan:
+        return None                     # moving Jill's line would leave Ella speaking unprompted
+    askers = [n for n in game.alive if n != "Jill" and not (n == "Ella" and game.murderer == "Ella")]
+    asker = game.rng.choice(askers)
+    mine = [pair for pair in plan if pair[0] == "Jill"]
+    for pair in mine:
+        plan.remove(pair)
+    if game.murderer == "Jill":
+        return asker, None
+    target = mine[0][1] if mine else game.rng.choice([n for n in game.alive if n != "Jill"])
+    plan.append(("Jill", target))
+    return asker, target
+
+
+def keep_to_the_plan(lines, name, plan):
+    """For a murderer whose tell limits who they accuse: drop stray lines of theirs that bring up
+    anyone other than the person they're replying to."""
+    allowed = [t for a, t in plan or [] if a == name]
+    kept = []
+    for speaker, text in lines:
+        if speaker == name and not any(t in text for t in allowed):
+            previous = kept[-1][0] if kept else None
+            if any(n in text for n in NAMES if n not in (name, previous)):
+                continue
+        kept.append((speaker, text))
+    return kept
 
 
 def quiet_unless_spoken_to(lines, name):
