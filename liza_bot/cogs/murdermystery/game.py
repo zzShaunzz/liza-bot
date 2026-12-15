@@ -454,7 +454,7 @@ class Game:
             report = check = clue = None
             if role == "detective":
                 report = self.detective_report()
-            elif self.detective in self.alive and number % DETECTIVE_EVERY == 0:
+            elif self.detective in self.alive and number % DETECTIVE_EVERY == 1:
                 night += ["", "🕵️ **The detective is preparing a clue for next round...**"]
             else:
                 clue = self.next_clue()
