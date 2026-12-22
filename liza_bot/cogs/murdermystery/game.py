@@ -14,7 +14,7 @@ log = logging.getLogger("murdermystery")
 
 # ---- Settings you can change ----------------------------------------------
 VOTE_SECONDS = 30      # how long players have to vote each round
-DISCUSS_SECONDS = 30   # members can chat for this long before each vote (they can skip it)
+DISCUSS_SECONDS = 40   # members can chat for this long before each vote (they can skip it)
 LINE_DELAY = 3.4       # each dialogue line waits up to half of this (higher = slower)
 SECTION_DELAY = 2.0    # pause between sections of a round
 FINAL_ALIVE = 3        # murderer wins when only this many characters are left (murderer included)
@@ -25,6 +25,7 @@ DETECTIVE_EVERY = 2    # while the detective is alive, they give a clue every th
 INTRO_DELAY = 2.5      # seconds to read each intro message; longer messages wait a little extra
 JOIN_WAIT = 12         # seconds to press "I'm playing" before the suspects appear
 MAX_WAIT = 40          # longest players wait on the AI before the backup lines are used
+TELL_PACE = 1.4         # seconds between the murderer habits in the intro
 RULE_PACE = 1.6        # seconds between lines as the rules appear
 ROW_PACE = 0.9         # seconds between lines as lists appear (cousins arrive two at a time)
 VERDICT_PACE = 2.2     # seconds between lines of the final verdict
@@ -414,11 +415,18 @@ class Game:
                 "⭐ Every correct vote earns you a point. You can also vote to skip",
                 "",
                 "**Murderer's goal:**",
-                "🎭 The murderer has a secret habit. Press **Review tells** before you vote",
+                "🎭 The murderer has a secret habit. All ten are listed next, and **Review tells** shows them again",
                 f"🩸 The murderer wins if only {FINAL_ALIVE} cousins are left, murderer included",
             ],
             RULE_PACE,
         )
+        await self.pause(INTRO_DELAY)
+        await self.section(
+            "### 🎭 The murderer's secret habits",
+            ["-# Each cousin has one, but only shows it as the murderer. The cousins don't know about them.",
+             *(f"{self.io.tag(n)}: {TELLS[n]}" for n in NAMES)],
+            TELL_PACE)
+        await self.pause(INTRO_DELAY)
         join = getattr(self.io, "open_join", None)
         if join:                                     # a button so the vote knows who is playing
             await join()
@@ -577,33 +585,9 @@ class Game:
             text += f"\n-# {wrong} other clue{'s were' if wrong > 1 else ' was'} false."
         return text
 
-    def accuser_ranking(self):
-        """How often each character's finger-pointing landed on the murderer."""
-        tally = {}
-        for accuser, accused in self.accusations:
-            if accuser != self.murderer:         # the murderer is only ever deflecting
-                right, total = tally.get(accuser, (0, 0))
-                tally[accuser] = (right + (accused == self.murderer), total + 1)
-        text = "### 🏆 Most accurate accusing characters\n"
-        if not tally:
-            return text + "Nobody innocent pointed a finger this game."
-        ranked = sorted(tally, key=lambda n: (-tally[n][0] / tally[n][1], -tally[n][0], tally[n][1]))
-        score = lambda n: tally[n][0] / tally[n][1]
-        best, worst = score(ranked[0]), score(ranked[-1])
-        for name in ranked:
-            right, total = tally[name]
-            mark = "🥇" if best and score(name) == best else "🙈" if score(name) == worst else "•"
-            text += f"{mark} {self.io.tag(name)}: {right} of {total} on target\n"
-        quiet = [n for n in NAMES if n not in tally and n != self.murderer]
-        if quiet:
-            text += f"-# Never accused anyone: {', '.join(quiet)}\n"
-        return text + "-# 🥇 most accurate · 🙈 least accurate"
-
     async def case_review(self):
         """Shown with the reveal, then cleared away with the rest of the story."""
         await self.post(self.evidence())
-        await self.pause(SECTION_DELAY)
-        await self.post(self.accuser_ranking())
 
     def results(self):
         return {u: (r["correct"], r["votes"]) for u, r in self.players.items()}
